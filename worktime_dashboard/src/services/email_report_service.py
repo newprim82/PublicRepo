@@ -121,22 +121,41 @@ class EmailReportService:
                 return (nums[0], nums[1], nums[2]) if len(nums) >= 3 else (0, 0, 0)
 
             try:
-                available_weeks = sorted(raw_weeks, key=_week_sort_key)
+                all_available_weeks = sorted(raw_weeks, key=_week_sort_key)
             except Exception:
-                available_weeks = sorted(raw_weeks)
+                all_available_weeks = sorted(raw_weeks)
 
+            available_weeks = list(all_available_weeks)
             df_scope = df.copy()
             clean_target = (target_week_label or "").replace("📌 ", "").strip()
 
-            if clean_target in ["📅 월간 전체 종합", "월간 전체 종합", "월간 전체"] or (not clean_target and str(kwargs.get("dispatch_type", "")).upper() == "AUTO_MONTHLY") or not available_weeks:
-                # 월간 전체 종합
+            if clean_target in ["📅 월간 전체 종합", "월간 전체 종합", "월간 전체"] or (not clean_target and str(kwargs.get("dispatch_type", "")).upper() == "AUTO_MONTHLY") or not all_available_weeks:
+                # 월간 전체 종합: DB 전체가 아닌 단일 대상 월(AUTO_MONTHLY는 전월 우선, 그 외 당월/최신월)로 주차 범위 제한
+                target_ym_monthly = ""
+                if all_available_weeks:
+                    now_kst = get_current_kst_time()
+                    if str(kwargs.get("dispatch_type", "")).upper() == "AUTO_MONTHLY":
+                        prev_month_ym = (now_kst.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+                        if any(str(w).startswith(prev_month_ym) for w in all_available_weeks):
+                            target_ym_monthly = prev_month_ym
+                    if not target_ym_monthly:
+                        cur_ym = now_kst.strftime("%Y-%m")
+                        if any(str(w).startswith(cur_ym) for w in all_available_weeks):
+                            target_ym_monthly = cur_ym
+                        else:
+                            m_last = re.match(r"^(\d{4}-\d{2})", str(all_available_weeks[-1]).strip())
+                            target_ym_monthly = m_last.group(1) if m_last else ""
+                    if target_ym_monthly:
+                        available_weeks = [w for w in all_available_weeks if str(w).startswith(target_ym_monthly)]
+                        df_scope = df[df["week_label"].isin(available_weeks)].copy()
+
                 df_active = df[df["week_label"].isin(available_weeks)].copy() if available_weeks else df.copy()
                 if "msg_hash" in df_active.columns:
                     df_active = df_active.drop_duplicates(subset=["msg_hash"])
                 if selected_team not in ["전체", "전체 팀"] and not df_active.empty:
                     df_active = df_active[df_active["worker_team"].apply(lambda t: is_same_team(t, selected_team))]
 
-                current_period_label = f"{selected_team} - 월간 전체"
+                current_period_label = f"{selected_team} - {target_ym_monthly} 월간 전체" if target_ym_monthly else f"{selected_team} - 월간 전체"
                 is_weekly_view = False
 
                 # 전월(MoM) 비교 데이터
@@ -153,7 +172,7 @@ class EmailReportService:
                         prev_df = prev_df[prev_df["worker_team"].apply(lambda t: is_same_team(t, selected_team))]
             else:
                 # 특정 주차 (월요일 아침 자동 발송 시 새벽 1건짜리 이번 주 대신 직전 완료된 주간 우선 선택)
-                if clean_target in available_weeks:
+                if clean_target in all_available_weeks:
                     target_week = clean_target
                 else:
                     now_kst = get_current_kst_time()
@@ -162,10 +181,10 @@ class EmailReportService:
                         this_monday = (now_kst - timedelta(days=now_kst.weekday())).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
                         raw_st = pd.to_datetime(df["start_time"], errors="coerce").dt.tz_localize(None)
                         prev_week_set = set(df[raw_st < this_monday]["week_label"].dropna().unique())
-                        prev_weeks_ordered = [w for w in available_weeks if w in prev_week_set]
-                        target_week = prev_weeks_ordered[-1] if prev_weeks_ordered else (prev_day_week if prev_day_week in available_weeks else available_weeks[-1])
+                        prev_weeks_ordered = [w for w in all_available_weeks if w in prev_week_set]
+                        target_week = prev_weeks_ordered[-1] if prev_weeks_ordered else (prev_day_week if prev_day_week in all_available_weeks else all_available_weeks[-1])
                     else:
-                        target_week = available_weeks[-1]
+                        target_week = all_available_weeks[-1]
                 df_active = df[df["week_label"] == target_week].copy()
                 if selected_team not in ["전체", "전체 팀"] and not df_active.empty:
                     df_active = df_active[df_active["worker_team"].apply(lambda t: is_same_team(t, selected_team))]
@@ -173,11 +192,11 @@ class EmailReportService:
                 current_period_label = f"{selected_team} - {target_week}"
                 is_weekly_view = True
 
-                # 전주(WoW) 비교 데이터
-                cur_w_idx = available_weeks.index(target_week) if target_week in available_weeks else -1
+                # 전주(WoW) 비교 데이터 (월 경계에서도 직전 주차를 정확히 찾기 위해 전체 정렬 목록 기준 탐색)
+                cur_w_idx = all_available_weeks.index(target_week) if target_week in all_available_weeks else -1
                 prev_df = pd.DataFrame()
                 if cur_w_idx > 0:
-                    prev_week_label = available_weeks[cur_w_idx - 1]
+                    prev_week_label = all_available_weeks[cur_w_idx - 1]
                     prev_df = df[df["week_label"] == prev_week_label].copy()
                     if selected_team not in ["전체", "전체 팀"] and not prev_df.empty:
                         prev_df = prev_df[prev_df["worker_team"].apply(lambda t: is_same_team(t, selected_team))]
@@ -192,6 +211,17 @@ class EmailReportService:
                         prev_df = df[(raw_dt >= prev_monday_start) & (raw_dt <= prev_sunday_end)].copy()
                         if selected_team not in ["전체", "전체 팀"] and not prev_df.empty:
                             prev_df = prev_df[prev_df["worker_team"].apply(lambda t: is_same_team(t, selected_team))]
+
+                # 📅 주차별 비교표 및 엑셀 주차별_집계는 대상 주차가 속한 해당 월(YYYY-MM)의 1주차 ~ target_week까지만 포함
+                m_ym = re.match(r"^(\d{4}-\d{2})", str(target_week).strip())
+                if m_ym:
+                    target_ym = m_ym.group(1)
+                    target_sort_key = _week_sort_key(target_week)
+                    available_weeks = [
+                        w for w in all_available_weeks
+                        if str(w).startswith(target_ym) and _week_sort_key(w) <= target_sort_key
+                    ]
+                    df_scope = df[df["week_label"].isin(available_weeks)].copy()
 
         # 직급(worker_title) 보강
         if "worker_title" not in df_active.columns:

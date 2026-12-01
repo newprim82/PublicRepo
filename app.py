@@ -1,4 +1,4 @@
-# Streamlit Cloud Auto-Deploy Trigger: 2026-11-13 14:05 (Clean up inner borders in overwork banner, preserve outer border only)
+# Streamlit Cloud Auto-Deploy Trigger: 2026-12-01 14:10 (Scope weekly report matrix to target month only)
 import os
 import sys
 from pathlib import Path
