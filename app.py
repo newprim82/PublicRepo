@@ -1,4 +1,4 @@
-# Streamlit Cloud Auto-Deploy Trigger: 2026-12-01 14:10 (Scope weekly report matrix to target month only)
+# Streamlit Cloud Auto-Deploy Trigger: 2026-12-01 14:46 (Include Outlook schedules in weekly email summary report)
 import os
 import sys
 from pathlib import Path

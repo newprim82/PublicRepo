@@ -55,6 +55,13 @@ class EmailReportService:
             is_weekly_view = "주차" in current_period_label and "월간 전체" not in current_period_label
         else:
             df_raw = db_manager.fetch_all_work_logs()
+            # 🌟 [전면 통합] 대시보드(app.py)와 동일하게 카카오톡 기록 + 아웃룩 전체 일정(프로젝트 지원/회의/연차) 결합
+            try:
+                from .schedule_sync_service import ScheduleSyncService
+                df_raw = ScheduleSyncService.combine_all_work_logs(df_raw)
+            except Exception as e_comb:
+                print(f"[EmailReportService 아웃룩 일정 통합 예외]: {e_comb}")
+
             if df_raw.empty:
                 return "📊 [Summary 보고서] 데이터 없음", "<p>조회된 업무 내역이 없습니다.</p>", b""
 
@@ -88,6 +95,14 @@ class EmailReportService:
                     if dup_origin_indices:
                         df = df.drop(index=dup_origin_indices).reset_index(drop=True)
 
+            # 🛡️ 의미론적 중복 작업 통합 제거 (대시보드 load_data와 동일)
+            dup_subset = ["worker_name", "start_time", "client_name", "task_description"]
+            if all(c in df.columns for c in dup_subset):
+                sort_cols = [c for c in ["status", "id"] if c in df.columns]
+                if sort_cols:
+                    df = df.sort_values(by=sort_cols, ascending=[False] * len(sort_cols))
+                df = df.drop_duplicates(subset=dup_subset, keep="first").reset_index(drop=True)
+
             import calendar
             from datetime import date as d_date, timedelta as d_timedelta
             def get_week_label(dt):
@@ -114,6 +129,10 @@ class EmailReportService:
 
             if "week_label" not in df.columns or df["week_label"].isna().all():
                 df["week_label"] = df["start_time"].apply(get_week_label)
+            else:
+                missing_wk = df["week_label"].isna() | (df["week_label"].astype(str).str.strip() == "")
+                if missing_wk.any():
+                    df.loc[missing_wk, "week_label"] = df.loc[missing_wk, "start_time"].apply(get_week_label)
             raw_weeks = [w for w in df["week_label"].dropna().unique() if str(w).strip() and str(w).strip() != "미정"]
 
             def _week_sort_key(w_str: str):
@@ -322,8 +341,8 @@ class EmailReportService:
                 w_top_c = sub_w.groupby("client_name")["actual_hours"].sum().sort_values(ascending=False).head(2)
                 w_top_c_str = ", ".join([f"{cn}({round(ch,1)}h)" for cn, ch in w_top_c.items()]) if not w_top_c.empty else "-"
 
-                # 주 52h 초과 시 교육 제외
-                sub_w_work = sub_w[~sub_w["log_type"].fillna("").astype(str).str.contains("교육")] if "log_type" in sub_w.columns else sub_w
+                # 주 52h 초과 시 교육 및 휴가 제외 (대시보드 Summary와 동일)
+                sub_w_work = sub_w[~sub_w["log_type"].fillna("").astype(str).str.contains("교육|휴가")] if "log_type" in sub_w.columns else sub_w
                 w_agg = sub_w_work.groupby("worker_name")["actual_hours"].sum()
                 w_danger = int((w_agg > 52).sum())
                 w_status = f"<span style='color:#dc2626; font-weight:bold;'>🚨 52h 초과({w_danger}명)</span>" if w_danger > 0 else "<span style='color:#16a34a; font-weight:bold;'>🟢 안정</span>"
@@ -378,8 +397,8 @@ class EmailReportService:
         if not df_active.empty and "worker_name" in df_active.columns:
             all_active_workers = list(df_active["worker_name"].dropna().unique())
             if "week_label" in df_active.columns:
-                # [교육] 제외하고 근로시간 산정
-                df_active_work = df_active[~df_active["log_type"].fillna("").astype(str).str.contains("교육")] if "log_type" in df_active.columns else df_active
+                # [교육] 및 [휴가] 제외하고 근로시간 산정 (대시보드 Summary와 동일)
+                df_active_work = df_active[~df_active["log_type"].fillna("").astype(str).str.contains("교육|휴가")] if "log_type" in df_active.columns else df_active
                 wk_agg = df_active_work.groupby(["worker_name", "week_label"])["actual_hours"].sum().reset_index()
                 danger_rows = wk_agg[wk_agg["actual_hours"] > 52]
                 caution_rows = wk_agg[(wk_agg["actual_hours"] > 40) & (wk_agg["actual_hours"] <= 52)]

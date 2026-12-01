@@ -8,6 +8,7 @@ import pandas as pd
 from src.services.email_schedule_service import EmailScheduleService
 from src.services.email_dispatch_service import EmailDispatchService
 from src.services.email_report_service import EmailReportService
+from src.services.schedule_sync_service import ScheduleSyncService
 from src.services.ai_briefing_service import AIBriefingService
 from src.services.monthly_worklog_service import MonthlyWorklogService
 from src.database.supabase_client import db_manager
@@ -129,6 +130,7 @@ class TestEmailAutoSchedule(unittest.TestCase):
         fake_now = datetime(2026, 11, 30, 8, 0, 0, tzinfo=KST)
 
         with patch.object(db_manager, "fetch_all_work_logs", return_value=mock_df), \
+             patch.object(ScheduleSyncService, "combine_all_work_logs", side_effect=lambda d: d), \
              patch("src.services.email_report_service.get_current_kst_time", return_value=fake_now), \
              patch.object(AIBriefingService, "generate_briefing", return_value=DUMMY_BRIEFING):
             subject, html_content, excel_bytes = EmailReportService.generate_weekly_report(
@@ -159,6 +161,7 @@ class TestEmailAutoSchedule(unittest.TestCase):
         fake_now = datetime(2026, 11, 2, 8, 0, 0, tzinfo=KST)
 
         with patch.object(db_manager, "fetch_all_work_logs", return_value=mock_df), \
+             patch.object(ScheduleSyncService, "combine_all_work_logs", side_effect=lambda d: d), \
              patch("src.services.email_report_service.get_current_kst_time", return_value=fake_now), \
              patch.object(AIBriefingService, "generate_briefing", return_value=DUMMY_BRIEFING):
             subject, html_content, excel_bytes = EmailReportService.generate_weekly_report(
@@ -184,6 +187,7 @@ class TestEmailAutoSchedule(unittest.TestCase):
         fake_now = datetime(2026, 12, 7, 8, 0, 0, tzinfo=KST)
 
         with patch.object(db_manager, "fetch_all_work_logs", return_value=mock_df), \
+             patch.object(ScheduleSyncService, "combine_all_work_logs", side_effect=lambda d: d), \
              patch("src.services.email_report_service.get_current_kst_time", return_value=fake_now), \
              patch.object(AIBriefingService, "generate_briefing", return_value=DUMMY_BRIEFING):
             subject, html_content, excel_bytes = EmailReportService.generate_weekly_report(
@@ -209,6 +213,7 @@ class TestEmailAutoSchedule(unittest.TestCase):
         fake_now = datetime(2026, 12, 1, 8, 0, 0, tzinfo=KST)
 
         with patch.object(db_manager, "fetch_all_work_logs", return_value=mock_df), \
+             patch.object(ScheduleSyncService, "combine_all_work_logs", side_effect=lambda d: d), \
              patch("src.services.email_report_service.get_current_kst_time", return_value=fake_now), \
              patch.object(AIBriefingService, "generate_briefing", return_value=DUMMY_BRIEFING):
             subject, html_content, excel_bytes = EmailReportService.generate_weekly_report(
@@ -225,6 +230,68 @@ class TestEmailAutoSchedule(unittest.TestCase):
         wk_df = xl.parse("주차별_집계")
         self.assertEqual(len(wk_df), 6)
         self.assertTrue(all(str(w).startswith("2026-11") for w in wk_df["주차"]))
+
+    def test_weekly_report_combines_outlook_schedules_such_as_imbank(self):
+        """주간 자동 발송(AUTO_WEEKLY) 시 카카오톡 로그 외 아웃룩 연동 일정(IM뱅크 등)이 정상 결합 집계되는지 검증"""
+        kakao_only_df = pd.DataFrame([
+            {
+                "msg_hash": "k_1",
+                "worker_name": "홍길동",
+                "worker_team": "기술 1팀",
+                "worker_title": "수석",
+                "client_name": "딜로이트",
+                "start_time": "2026-11-25 09:00:00",
+                "end_time": "2026-11-25 18:00:00",
+                "actual_hours": 9.0,
+                "estimated_hours": 9.0,
+                "task_description": "AP 대개체 작업",
+                "is_night_work": False,
+                "is_weekend_work": False,
+                "log_type": "작업",
+                "status": "COMPLETED",
+            }
+        ])
+        outlook_added_df = pd.concat([
+            kakao_only_df,
+            pd.DataFrame([
+                {
+                    "msg_hash": "outlook_im_1",
+                    "worker_name": "김경현",
+                    "worker_team": "기술 1팀",
+                    "worker_title": "수석",
+                    "client_name": "IM뱅크",
+                    "start_time": "2026-11-25 09:00:00",
+                    "end_time": "2026-11-25 18:00:00",
+                    "actual_hours": 18.0,
+                    "estimated_hours": 18.0,
+                    "task_description": "전용통신망 회선공급 업무",
+                    "is_night_work": False,
+                    "is_weekend_work": False,
+                    "log_type": "작업",
+                    "status": "COMPLETED",
+                    "is_outlook": True,
+                }
+            ]),
+        ], ignore_index=True)
+
+        fake_now = datetime(2026, 11, 30, 8, 0, 0, tzinfo=KST)
+        with patch.object(db_manager, "fetch_all_work_logs", return_value=kakao_only_df), \
+             patch.object(ScheduleSyncService, "combine_all_work_logs", return_value=outlook_added_df) as mock_combine, \
+             patch("src.services.email_report_service.get_current_kst_time", return_value=fake_now), \
+             patch.object(AIBriefingService, "generate_briefing", return_value=DUMMY_BRIEFING):
+            subject, html_content, excel_bytes = EmailReportService.generate_weekly_report(
+                selected_team="기술 1팀",
+                dispatch_type="AUTO_WEEKLY",
+                team_mappings_override={"홍길동": "기술 1팀", "김경현": "기술 1팀"},
+            )
+
+        mock_combine.assert_called_once()
+        self.assertIn("IM뱅크", html_content)
+        self.assertIn("27.0h", html_content)
+        xl = pd.ExcelFile(io.BytesIO(excel_bytes))
+        c_df = xl.parse("고객사별_집계")
+        self.assertEqual(c_df.iloc[0]["고객사명"], "IM뱅크")
+        self.assertEqual(float(c_df.iloc[0]["총 투입공수(h)"]), 18.0)
 
 
 if __name__ == "__main__":
