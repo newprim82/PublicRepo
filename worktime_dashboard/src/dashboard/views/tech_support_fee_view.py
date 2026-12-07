@@ -361,7 +361,7 @@ def render_tech_support_fee_view():
             """, unsafe_allow_html=True)
 
             team_mappings = TeamService.get_team_mappings()
-            hourly_rates = db_manager.fetch_hourly_rates()
+            hourly_rates = db_manager.get_hourly_rates()
 
             years_avail = sorted(
                 {int(str(ym)[:4]) for ym in existing_months if len(str(ym)) >= 4 and str(ym)[:4].isdigit()},
@@ -476,8 +476,13 @@ def render_tech_support_fee_view():
                     if len(sel_rep_authors) > 1 and not df_prev.empty:
                         df_prev = df_prev[df_prev["author_name"].isin(sel_rep_authors)]
 
-                    site_sum = int(df_prev[df_prev.get("fee_category", "사이트") == "사이트"]["adj_total_amount"].sum()) if not df_prev.empty else 0
-                    jeondam_sum = int(df_prev[df_prev.get("fee_category", "사이트") == "전담"]["adj_total_amount"].sum()) if not df_prev.empty else 0
+                    cat_series = (
+                        df_prev["fee_category"]
+                        if (not df_prev.empty and "fee_category" in df_prev.columns)
+                        else pd.Series("사이트", index=df_prev.index)
+                    )
+                    site_sum = int(df_prev[cat_series == "사이트"]["adj_total_amount"].sum()) if not df_prev.empty else 0
+                    jeondam_sum = int(df_prev[cat_series == "전담"]["adj_total_amount"].sum()) if not df_prev.empty else 0
                     tot_sum = site_sum + jeondam_sum
 
                     st.markdown(f"""
@@ -510,6 +515,7 @@ def render_tech_support_fee_view():
                             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                             type="primary",
                             use_container_width=True,
+                            key="btn_tsf_rep_dl_author",
                         )
                     else:
                         zip_bytes = generate_authors_zip_bundle(
@@ -528,6 +534,7 @@ def render_tech_support_fee_view():
                             mime="application/zip",
                             type="primary",
                             use_container_width=True,
+                            key="btn_tsf_rep_dl_zip",
                         )
             else:
                 df_prev, m_list, max_m = _prepare_report_dataframe(
@@ -536,8 +543,13 @@ def render_tech_support_fee_view():
                 if df_prev.empty:
                     st.warning(f"'{sel_rep_team}'의 {sel_year}년 {PERIOD_LABELS.get(period_key)} 기간 내 적재 데이터가 없습니다.")
                 else:
-                    site_sum = int(df_prev[df_prev.get("fee_category", "사이트") == "사이트"]["adj_total_amount"].sum())
-                    jeondam_sum = int(df_prev[df_prev.get("fee_category", "사이트") == "전담"]["adj_total_amount"].sum())
+                    cat_series_t = (
+                        df_prev["fee_category"]
+                        if "fee_category" in df_prev.columns
+                        else pd.Series("사이트", index=df_prev.index)
+                    )
+                    site_sum = int(df_prev[cat_series_t == "사이트"]["adj_total_amount"].sum())
+                    jeondam_sum = int(df_prev[cat_series_t == "전담"]["adj_total_amount"].sum())
                     tot_sum = site_sum + jeondam_sum
                     member_cnt = df_prev["author_name"].nunique()
 
@@ -569,6 +581,7 @@ def render_tech_support_fee_view():
                         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         type="primary",
                         use_container_width=True,
+                        key="btn_tsf_rep_dl_team",
                     )
 
     # ----------------------------------------------------------
