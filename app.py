@@ -1,4 +1,4 @@
-# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 16:12 (Remove encryption notice banner from cost vault password gateway)
+# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 16:14 (Remove vault reset section from cost vault gateway)
 import os
 import sys
 from pathlib import Path

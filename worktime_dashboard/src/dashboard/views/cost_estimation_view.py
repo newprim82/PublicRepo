@@ -95,15 +95,6 @@ def render_cost_vault_gateway():
                         else:
                             st.error("❌ 비밀번호가 일치하지 않습니다.")
 
-            if AuthManager.is_super_admin():
-                with st.expander("🔄 비밀번호를 분실하셨나요? (금고 초기화)"):
-                    st.caption("금고를 초기화하면 저장된 복호화 키가 소멸되며, 기본 표준 단가로 안전 복원 후 신규 비밀번호를 다시 설정할 수 있습니다.")
-                    if st.button("🗑️ 비용 금고 설정 초기화", type="secondary", use_container_width=True, key="btn_reset_vault_view"):
-                        CostVaultService.reset_vault()
-                        st.cache_data.clear()
-                        st.toast("✅ 금고가 초기화되었습니다. 새로고침 후 신규 비밀번호를 설정하세요.", icon="🔄")
-                        st.rerun()
-
 
 def render_cost_estimation_view(
     df: pd.DataFrame,
