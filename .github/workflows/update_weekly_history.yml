@@ -1,0 +1,52 @@
+name: Update Weekly History
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'WEEKLY_HISTORY.md'
+  schedule:
+    # 매주 금요일 09:00 UTC == 매주 금요일 18:00 KST
+    - cron: '0 9 * * 5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: weekly-history-updater
+  cancel-in-progress: false
+
+jobs:
+  update-weekly-history:
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip ci]')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Update WEEKLY_HISTORY.md
+        working-directory: worktime_dashboard
+        run: |
+          python -m src.scripts.update_weekly_history
+
+      - name: Commit and push changes if updated
+        run: |
+          if git diff --quiet WEEKLY_HISTORY.md; then
+            echo "No changes to WEEKLY_HISTORY.md."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add WEEKLY_HISTORY.md
+          git commit -m "chore(docs): auto-update weekly history [skip ci]"
+          git push origin main
