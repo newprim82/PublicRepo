@@ -109,5 +109,81 @@ class TestScheduleSyncService(unittest.TestCase):
         self.assertTrue(sched_df.iloc[0]["has_both"])
         self.assertTrue(pend_df.empty)
 
+    def test_combine_all_work_logs_applies_vectorized_adjusted_hours(self):
+        """보정 시간(adj_map) 벡터화 오버라이드 적용 및 야간 플래그 재판정이 정확히 반영되는지 검증"""
+        from unittest.mock import patch
+
+        st = datetime(2026, 12, 7, 15, 0)
+        kakao_df = pd.DataFrame([
+            {
+                "msg_hash": "HASH_ADJ_1",
+                "log_type": "작업",
+                "worker_name": "김형일",
+                "worker_title": "수석",
+                "worker_team": "기술 1팀",
+                "client_name": "IM뱅크",
+                "task_description": "점검 작업",
+                "start_time": st,
+                "end_time": st + timedelta(hours=2),
+                "estimated_minutes": 120,
+                "actual_minutes": 120,
+                "actual_hours": 2.0,
+                "estimated_hours": 2.0,
+                "total_hours": 2.0,
+                "status": "COMPLETED",
+                "is_night_work": False,
+                "is_weekend_work": False,
+                "raw_start_message": "작업 김형일 IM뱅크 2h 점검",
+            },
+            {
+                "msg_hash": "HASH_PLAIN_2",
+                "log_type": "작업",
+                "worker_name": "문영민",
+                "worker_title": "수석",
+                "worker_team": "기술 1팀",
+                "client_name": "삼성",
+                "task_description": "단순 지원",
+                "start_time": st,
+                "end_time": st + timedelta(hours=1),
+                "estimated_minutes": 60,
+                "actual_minutes": 60,
+                "actual_hours": 1.0,
+                "estimated_hours": 1.0,
+                "total_hours": 1.0,
+                "status": "COMPLETED",
+                "is_night_work": False,
+                "is_weekend_work": False,
+                "raw_start_message": "작업 문영민 삼성 1h 지원",
+            },
+        ])
+
+        # 아웃룩 일정 병합 시 카카오 행에 is_leave=NaN이 들어오는 실환경 조건 포함 검증
+        dummy_outlook = pd.DataFrame([{
+            "entry_id": "OUT_DUMMY_1",
+            "worker_name": "이동우",
+            "subject": "[이동우] 별도 고객사 미팅",
+            "start_time": st,
+            "end_time": st + timedelta(hours=1),
+            "duration_hours": 1.0,
+            "is_leave": False,
+            "is_all_day": False,
+        }])
+
+        with patch("src.services.schedule_sync_service.db_manager.get_adjusted_hours_map", return_value={"HASH_ADJ_1": 9.0}), \
+             patch("src.services.schedule_sync_service.TeamService.get_team_members_info", return_value={}), \
+             patch("src.services.schedule_sync_service.TeamService.get_team_mappings", return_value={}), \
+             patch("src.services.schedule_sync_service.TeamService.get_title_mappings", return_value={}):
+            combined = ScheduleSyncService.combine_all_work_logs(kakao_df, outlook_df=dummy_outlook)
+
+        adj_row = combined[combined["msg_hash"] == "HASH_ADJ_1"].iloc[0]
+        plain_row = combined[combined["msg_hash"] == "HASH_PLAIN_2"].iloc[0]
+        self.assertTrue(bool(adj_row["is_time_adjusted"]))
+        self.assertEqual(adj_row["actual_hours"], 9.0)
+        self.assertEqual(adj_row["actual_minutes"], 540)
+        # 15:00 + 9h = 24:00 (22~06 야간 근로 구간 포함 -> is_night_work True)
+        self.assertTrue(bool(adj_row["is_night_work"]))
+        self.assertFalse(bool(plain_row["is_time_adjusted"]))
+        self.assertEqual(plain_row["actual_hours"], 1.0)
+
 if __name__ == "__main__":
     unittest.main()

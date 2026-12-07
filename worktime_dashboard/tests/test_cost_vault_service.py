@@ -9,10 +9,12 @@ from unittest.mock import patch
 class TestCostVaultService(unittest.TestCase):
     def setUp(self):
         CostVaultService.lock()
+        CostVaultService.clear_meta_cache()
         self.mock_meta = {}
 
     def tearDown(self):
         CostVaultService.lock()
+        CostVaultService.clear_meta_cache()
 
     def test_derive_key_deterministic(self):
         salt = b"test_salt_16byte"
@@ -74,6 +76,34 @@ class TestCostVaultService(unittest.TestCase):
         self.assertEqual(CostVaultService.decrypt_int(50000), 50000)
         self.assertEqual(CostVaultService.decrypt_str("일반문자열"), "일반문자열")
         self.assertEqual(CostVaultService.decrypt_float(7.5), 7.5)
+
+    def test_get_vault_meta_ttl_cache_and_invalidation(self):
+        from unittest.mock import MagicMock
+
+        mock_query = MagicMock()
+        mock_query.select.return_value = mock_query
+        mock_query.eq.return_value = mock_query
+        mock_query.execute.return_value = MagicMock(
+            data=[{"job_title": '__VAULT_META__:{"salt_hex": "aa", "verifier_cipher": "ENC:bb"}'}]
+        )
+        mock_supa = MagicMock()
+        mock_supa.table.return_value = mock_query
+
+        with patch("src.database.supabase_client.db_manager") as mock_db:
+            mock_db.use_supabase = True
+            mock_db.supabase = mock_supa
+
+            m1 = CostVaultService.get_vault_meta()
+            m2 = CostVaultService.get_vault_meta()
+            self.assertEqual(m1["salt_hex"], "aa")
+            self.assertEqual(m2["verifier_cipher"], "ENC:bb")
+            # 2회 연속 호출 시 Supabase 조회는 1회만 수행되어야 함
+            self.assertEqual(mock_query.execute.call_count, 1)
+
+            # 캐시 무효화 후에는 재조회 수행
+            CostVaultService.clear_meta_cache()
+            CostVaultService.get_vault_meta()
+            self.assertEqual(mock_query.execute.call_count, 2)
 
 if __name__ == "__main__":
     unittest.main()

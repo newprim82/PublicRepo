@@ -63,23 +63,7 @@ from src.dashboard.common.ui_helpers import (
     get_month_clamped_week_label
 )
 
-from src.dashboard.views.auth_view import render_login_page
-from src.dashboard.views.team_admin_view import render_team_management_page
-from src.dashboard.views.worklog_view import render_worklog_view
-from src.dashboard.views.home_view import render_home_view
-from src.dashboard.views.calendar_view import render_calendar_view
-from src.dashboard.views.search_view import render_search_view
-from src.dashboard.views.summary_view import render_summary_view
-from src.dashboard.views.worker_view import render_worker_view
-from src.dashboard.views.team_view import render_team_view
-from src.dashboard.views.trend_view import render_trend_view
-from src.dashboard.views.client_view import render_client_view
-from src.dashboard.views.duration_view import render_duration_view
-from src.dashboard.views.cost_estimation_view import render_cost_estimation_view
-from src.dashboard.views.holiday_management_view import render_holiday_management_view
-from src.dashboard.views.email_schedule_view import render_email_schedule_view
-from src.dashboard.views.monthly_worklog_dispatch_view import render_monthly_worklog_dispatch_view
-from src.dashboard.views.account_management_view import render_account_management_view
+# 뷰 모듈은 실제 페이지 라우팅 시점에 지연 임포트(Lazy Import)하여 초기 기동 및 미사용 의존성(openpyxl/xlsxwriter 등) 로딩 제거
 
 # -------------------------------------------------------------
 # 1. 단 1회 백그라운드 10분 수집 데몬 기동
@@ -132,7 +116,7 @@ def clear_all_web_caches():
                     pass
 
 # 버전 변경 및 빌드 갱신 시 Streamlit Cloud 및 접속 세션 캐시 자동 무효화 (최신 반영 100% 보장)
-DEPLOY_BUILD_ID = "20261207_1105_DIALOG_DARK_TEXT_CONTRAST"
+DEPLOY_BUILD_ID = "20261207_1530_PERF_OPTIMIZATION"
 if st.session_state.get("_applied_app_version") != APP_VERSION or st.session_state.get("_applied_deploy_build_id") != DEPLOY_BUILD_ID:
     st.session_state["_applied_app_version"] = APP_VERSION
     st.session_state["_applied_deploy_build_id"] = DEPLOY_BUILD_ID
@@ -278,7 +262,9 @@ def load_data() -> pd.DataFrame:
             df["date_str"] = df["start_time"].dt.strftime("%Y-%m-%d")
             
             df["week_str"] = df["start_time"].dt.strftime("%G-W%V")
-            df["week_label"] = df["start_time"].apply(get_month_clamped_week_label)
+            st_dates = df["start_time"].dt.date
+            week_lbl_map = {d: get_month_clamped_week_label(d) for d in st_dates.dropna().unique()}
+            df["week_label"] = st_dates.map(week_lbl_map).fillna("")
         else:
             df["week_str"] = ""
             df["week_label"] = ""
@@ -338,6 +324,19 @@ NON_DATA_PAGES = {
     "👥 시스템 관리자 계정 관리",
     "⚙️ 팀원 소속 및 직급 관리 (팀 생성/배정)",
 }
+
+@st.cache_data(show_spinner=False)
+def get_cached_sidebar_options(cache_sig: tuple, _df_raw: pd.DataFrame) -> dict:
+    """사이드바 필터용 고유 정렬 목록을 1회만 계산하여 리런마다 재정렬 비용 제거."""
+    if _df_raw is None or _df_raw.empty:
+        return {"workers": [], "months": [], "clients": [], "types": []}
+    return {
+        "workers": sorted(_df_raw["worker_name"].dropna().unique()) if "worker_name" in _df_raw.columns else [],
+        "months": sorted(_df_raw["month_str"].dropna().unique(), reverse=True) if "month_str" in _df_raw.columns else [],
+        "clients": sorted(_df_raw["client_name"].dropna().unique()) if "client_name" in _df_raw.columns else [],
+        "types": sorted(_df_raw["log_type"].dropna().unique()) if "log_type" in _df_raw.columns else [],
+    }
+
 
 @st.cache_data(show_spinner=False)
 def get_cached_filtered_data(
@@ -445,6 +444,7 @@ def render_main_content_frame(
     """🏛️ Frame 3: 하단 메인 본문 콘텐츠 독립 프레임 (12대 메뉴 뷰 라우팅 & 관제 캔버스)"""
     # 0) 🔐 로그인 페이지
     if curr_page == "🔐 시스템 로그인":
+        from src.dashboard.views.auth_view import render_login_page
         render_login_page()
         return
 
@@ -458,6 +458,7 @@ def render_main_content_frame(
     if curr_page in super_admin_only_pages:
         if not AuthManager.is_authenticated():
             st.warning("🔒 최고 관리자(Super Admin) 로그인이 필요한 메뉴입니다. 아래에서 먼저 로그인해주세요.")
+            from src.dashboard.views.auth_view import render_login_page
             render_login_page()
             return
         elif not AuthManager.is_super_admin():
@@ -481,16 +482,19 @@ def render_main_content_frame(
     ]
     if curr_page in admin_only_pages and not AuthManager.is_authenticated():
         st.warning("🔒 관리자 로그인이 필요한 메뉴입니다. 아래에서 먼저 로그인해주세요.")
+        from src.dashboard.views.auth_view import render_login_page
         render_login_page()
         return
 
     # 1) ⚙️ 팀원 소속 및 직급 관리 (관리자)
     if curr_page == "⚙️ 팀원 소속 및 직급 관리 (팀 생성/배정)":
+        from src.dashboard.views.team_admin_view import render_team_management_page
         render_team_management_page(all_workers_list, team_mappings)
         return
 
     # 2) 📋 작업 기록 원장 & 엑셀 (관리자)
     if curr_page == "📋 작업 기록 원장 & 엑셀":
+        from src.dashboard.views.worklog_view import render_worklog_view
         render_worklog_view(df)
         return
 
@@ -531,6 +535,7 @@ def render_main_content_frame(
     # 메인 캔버스 뷰 전환 라우터 (선택된 메뉴 화면 호출)
     # ==========================================
     if curr_page == "🏠 실시간 분석 대시보드":
+        from src.dashboard.views.home_view import render_home_view
         render_home_view(
             df=df,
             df_raw=df_raw,
@@ -542,22 +547,31 @@ def render_main_content_frame(
             selected_workers=selected_workers if worker_mode != "팀 전체 인원" else None
         )
     elif curr_page == "📅 작업 캘린더 & 밀도 히트맵":
+        from src.dashboard.views.calendar_view import render_calendar_view
         render_calendar_view(df, df_raw, selected_team)
     elif curr_page == "🔍 전체 작업 스마트 검색":
+        from src.dashboard.views.search_view import render_search_view
         render_search_view(df_raw, team_mappings)
     elif curr_page == "📊 Summary":
+        from src.dashboard.views.summary_view import render_summary_view
         render_summary_view(df, df_raw, selected_team, team_mappings, month_desc=month_desc)
     elif curr_page == "👤 팀원별 업무량 분석":
+        from src.dashboard.views.worker_view import render_worker_view
         render_worker_view(df, selected_team, month_desc, df_raw=df_raw, team_mappings=team_mappings)
     elif curr_page == "🏢 팀별 업무량 비교":
+        from src.dashboard.views.team_view import render_team_view
         render_team_view(df_raw, selected_months, month_desc=month_desc, team_mappings=team_mappings)
     elif curr_page == "📈 월별/일별 추이":
+        from src.dashboard.views.trend_view import render_trend_view
         render_trend_view(df, df_filtered_base, selected_months, available_months, month_desc)
     elif curr_page == "🏢 고객사별 공수 분포":
+        from src.dashboard.views.client_view import render_client_view
         render_client_view(df)
     elif curr_page == "⏱️ 예정 vs 실제 소요시간":
+        from src.dashboard.views.duration_view import render_duration_view
         render_duration_view(df)
     elif curr_page == "📑 팀 전월 엑셀 원장 정기 발송":
+        from src.dashboard.views.monthly_worklog_dispatch_view import render_monthly_worklog_dispatch_view
         render_monthly_worklog_dispatch_view()
     elif curr_page in [
         "💰 비용산정",
@@ -570,6 +584,7 @@ def render_main_content_frame(
         "🕒 시간 수정 감사 이력",
         "⚙️ 직급별 시간당 단가 설정"
     ]:
+        from src.dashboard.views.cost_estimation_view import render_cost_estimation_view
         render_cost_estimation_view(
             df=df,
             df_raw=df_raw,
@@ -582,10 +597,13 @@ def render_main_content_frame(
             curr_page=curr_page
         )
     elif curr_page == "📅 법정 및 임시 공휴일 관리":
+        from src.dashboard.views.holiday_management_view import render_holiday_management_view
         render_holiday_management_view()
     elif curr_page == "📬 정기 메일 발송 대상 관리":
+        from src.dashboard.views.email_schedule_view import render_email_schedule_view
         render_email_schedule_view()
     elif curr_page == "👥 시스템 관리자 계정 관리":
+        from src.dashboard.views.account_management_view import render_account_management_view
         render_account_management_view()
 
 
@@ -598,7 +616,12 @@ def main():
     AuthManager.ensure_cloud_sync()
     df_raw = load_data()
     team_mappings = TeamService.get_team_mappings()
-    all_workers_list = sorted(df_raw["worker_name"].dropna().unique()) if not df_raw.empty else []
+    _opt_sig = (
+        len(df_raw),
+        str(df_raw["start_time"].max()) if (not df_raw.empty and "start_time" in df_raw.columns) else "",
+    )
+    _sidebar_opts = get_cached_sidebar_options(_opt_sig, df_raw)
+    all_workers_list = _sidebar_opts["workers"]
 
     # ==========================================
     # Cisco Catalyst Center 네비게이션 상태 초기화
@@ -663,7 +686,7 @@ def main():
         with st.expander("🔍 조회 기준", expanded=not is_current_non_data):
             st.markdown('<span class="sb-filter-card-marker" style="display:none;"></span>', unsafe_allow_html=True)
             # (1) 대상 월 선택
-            available_months = sorted(df_raw["month_str"].dropna().unique(), reverse=True)
+            available_months = _sidebar_opts["months"]
             month_mode = st.selectbox(
                 "대상 기간",
                 ["특정 월 선택 (기본)", "전체 기간", "다중 월 선택"],
@@ -748,12 +771,12 @@ def main():
             # (4) 추가 상세 필터 (접이식 아코디언으로 정돈)
             with st.expander("＋ 상세 필터", expanded=False):
                 # 고객사 선택
-                available_clients = sorted(df_raw["client_name"].dropna().unique())
+                available_clients = _sidebar_opts["clients"]
                 client_mode = st.radio("고객사 범위", ["전체 고객사", "특정 고객사 선택"], horizontal=True, key="sb_filter_client_mode")
                 selected_clients = available_clients if client_mode == "전체 고객사" else st.multiselect("고객사 선택:", options=available_clients, default=available_clients, label_visibility="collapsed", key="sb_filter_clients")
 
                 # 작업구분 필터
-                available_types = sorted(df_raw["log_type"].dropna().unique())
+                available_types = _sidebar_opts["types"]
                 type_mode = st.radio("작업 구분", ["전체 구분", "특정 구분 선택"], horizontal=True, key="sb_filter_type_mode")
                 selected_types = available_types if type_mode == "전체 구분" else st.multiselect("작업 구분 선택:", options=available_types, default=available_types, label_visibility="collapsed", key="sb_filter_types")
 

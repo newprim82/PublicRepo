@@ -533,13 +533,7 @@ def render_work_summary_tab(df: pd.DataFrame, df_raw: pd.DataFrame, selected_tea
     # ----------------------------------------------------
     # 🌟 다차원 팩트 추출(2번) + AI 심층 분석(1번) 결합 브리핑 생성
     # ----------------------------------------------------
-    try:
-        import importlib
-        import src.services.ai_briefing_service as ai_srv
-        importlib.reload(ai_srv)
-        from src.services.ai_briefing_service import FactExtractor, AIBriefingService
-    except Exception:
-        pass
+    from ...services.ai_briefing_service import FactExtractor, AIBriefingService
 
     facts = FactExtractor.extract_facts(df_active, prev_df, selected_team, current_period_label)
 

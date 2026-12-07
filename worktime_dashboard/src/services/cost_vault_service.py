@@ -32,6 +32,15 @@ class CostVaultService:
     _fallback_cipher: Optional[Fernet] = None  # 비 Streamlit 환경(단위 테스트 등)용 메모리 캐시
     _failed_attempts: int = 0
     _lockout_until: float = 0.0
+    _meta_cache: Optional[Dict[str, str]] = None
+    _meta_cache_time: float = 0.0
+    META_CACHE_TTL: float = 60.0
+
+    @classmethod
+    def clear_meta_cache(cls):
+        """금고 메타데이터 인메모리 캐시 즉시 무효화"""
+        cls._meta_cache = None
+        cls._meta_cache_time = 0.0
 
     @classmethod
     def derive_key(cls, password: str, salt: bytes) -> bytes:
@@ -66,12 +75,16 @@ class CostVaultService:
         conn.close()
 
     @classmethod
-    def get_vault_meta(cls) -> Dict[str, str]:
+    def get_vault_meta(cls, force_reload: bool = False) -> Dict[str, str]:
         """
-        저장된 솔트와 검증 토큰 반환
+        저장된 솔트와 검증 토큰 반환 (60초 TTL 인메모리 캐싱으로 불필요한 HTTP 반복 조회 제거)
         반환: {'salt_hex': str, 'verifier_cipher': str} 또는 {}
         """
-        meta = {}
+        now = time.time()
+        if not force_reload and cls._meta_cache is not None and (now - cls._meta_cache_time < cls.META_CACHE_TTL):
+            return dict(cls._meta_cache)
+
+        meta: Dict[str, str] = {}
         # 1. Supabase 시도 (worktime_hourly_rates의 특수 레코드 활용)
         try:
             from ..database.supabase_client import db_manager
@@ -84,7 +97,9 @@ class CostVaultService:
                             payload_json = jt[len("__VAULT_META__:"):]
                             meta = json.loads(payload_json)
                             if "salt_hex" in meta and "verifier_cipher" in meta:
-                                return meta
+                                cls._meta_cache = dict(meta)
+                                cls._meta_cache_time = time.time()
+                                return dict(meta)
         except Exception:
             pass
 
@@ -98,11 +113,15 @@ class CostVaultService:
                 meta[str(k)] = str(v)
             conn.close()
             if "salt_hex" in meta and "verifier_cipher" in meta:
-                return meta
+                cls._meta_cache = dict(meta)
+                cls._meta_cache_time = time.time()
+                return dict(meta)
         except Exception as e:
             print(f"[CostVault] 로컬 메타 조회 오류: {e}")
 
-        return meta
+        cls._meta_cache = dict(meta)
+        cls._meta_cache_time = time.time()
+        return dict(meta)
 
     @classmethod
     def save_vault_meta(cls, salt_hex: str, verifier_cipher: str) -> bool:
@@ -132,6 +151,8 @@ class CostVaultService:
         except Exception as e:
             print(f"[CostVault] Supabase 메타 저장 알림 (로컬 저장 완료): {e}")
 
+        cls._meta_cache = {"salt_hex": salt_hex, "verifier_cipher": verifier_cipher}
+        cls._meta_cache_time = time.time()
         return True
 
     @classmethod
@@ -249,6 +270,7 @@ class CostVaultService:
     def reset_vault(cls) -> bool:
         """금고 설정 완전 초기화 (비밀번호 분실 또는 재설정 시)"""
         cls.lock()
+        cls.clear_meta_cache()
         cls._set_lockout_state(0, 0.0)
         success = True
         # 1. 로컬 SQLite 초기화

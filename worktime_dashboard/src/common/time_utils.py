@@ -130,8 +130,16 @@ def build_mon_sun_overwork_df(
     if df_filtered is None or df_filtered.empty or "start_time" not in df_filtered.columns:
         return pd.DataFrame()
 
-    f_st = pd.to_datetime(df_filtered["start_time"], errors="coerce")
-    target_weeks = {lbl for lbl in f_st.dropna().apply(get_mon_sun_week_label) if lbl}
+    f_st = pd.to_datetime(df_filtered["start_time"], errors="coerce").dropna()
+    if f_st.empty:
+        return pd.DataFrame()
+
+    # 고유 날짜별 1회 계산 후 매핑 (수천 건 반복 날짜 계산 제거)
+    week_label_cache: dict = {}
+    for d in f_st.dt.date.unique():
+        week_label_cache[d] = get_mon_sun_week_label(d)
+
+    target_weeks = {lbl for lbl in week_label_cache.values() if lbl}
     if not target_weeks:
         return pd.DataFrame()
 
@@ -156,7 +164,12 @@ def build_mon_sun_overwork_df(
 
     work["start_time"] = pd.to_datetime(work["start_time"], errors="coerce")
     work["orig_week_label"] = work["week_label"] if "week_label" in work.columns else ""
-    work["week_label"] = work["start_time"].apply(get_mon_sun_week_label)
+
+    work_dates = work["start_time"].dt.date
+    for d in work_dates.dropna().unique():
+        if d not in week_label_cache:
+            week_label_cache[d] = get_mon_sun_week_label(d)
+    work["week_label"] = work_dates.map(week_label_cache).fillna("")
     work = work[work["week_label"].isin(target_weeks)].copy()
 
     if "msg_hash" in work.columns and not work.empty:

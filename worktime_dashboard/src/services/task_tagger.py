@@ -135,6 +135,16 @@ WORK_TYPE_RULES = [
 
 DEFAULT_WORK_TYPE = "일반 업무"
 
+# 모듈 로드 시 정규식 사전 컴파일 (행별 re.search 재컴파일 비용 제거)
+_COMPILED_TECH_DOMAIN_RULES = [
+    (domain_name, re.compile("|".join(f"(?:{pat})" for pat in patterns)))
+    for domain_name, patterns in TECH_DOMAIN_RULES
+]
+_COMPILED_WORK_TYPE_RULES = [
+    (type_name, re.compile("|".join(f"(?:{pat})" for pat in patterns)))
+    for type_name, patterns in WORK_TYPE_RULES
+]
+
 
 def classify_text(text: str) -> Tuple[str, str]:
     """
@@ -147,15 +157,15 @@ def classify_text(text: str) -> Tuple[str, str]:
 
     # 1. 기술 / 장비 도메인 분류
     detected_domain = DEFAULT_TECH_DOMAIN
-    for domain_name, patterns in TECH_DOMAIN_RULES:
-        if any(re.search(pat, lower_text) for pat in patterns):
+    for domain_name, compiled_rx in _COMPILED_TECH_DOMAIN_RULES:
+        if compiled_rx.search(lower_text):
             detected_domain = domain_name
             break
 
     # 2. 작업 유형 분류
     detected_type = DEFAULT_WORK_TYPE
-    for type_name, patterns in WORK_TYPE_RULES:
-        if any(re.search(pat, lower_text) for pat in patterns):
+    for type_name, compiled_rx in _COMPILED_WORK_TYPE_RULES:
+        if compiled_rx.search(lower_text):
             detected_type = type_name
             break
 
@@ -177,15 +187,17 @@ def apply_task_tags(df: pd.DataFrame) -> pd.DataFrame:
 
     res_df = df.copy()
 
-    # 텍스트 결합 (task_description + raw_start_message)
+    # 텍스트 결합 (task_description + raw_start_message + client_name)
     desc_series = res_df.get("task_description", pd.Series("", index=res_df.index)).fillna("").astype(str)
     raw_series = res_df.get("raw_start_message", pd.Series("", index=res_df.index)).fillna("").astype(str)
     client_series = res_df.get("client_name", pd.Series("", index=res_df.index)).fillna("").astype(str)
-    
+
     combined_text = desc_series + " " + raw_series + " " + client_series
 
-    # 벡터화 연산 대신 안전하고 빠른 map/apply
-    tags = [classify_text(t) for t in combined_text]
+    # 고유 텍스트에 대해서만 1회씩 분류 후 매핑 (중복 연산 제거)
+    text_list = combined_text.tolist()
+    tag_cache = {t: classify_text(t) for t in dict.fromkeys(text_list)}
+    tags = [tag_cache[t] for t in text_list]
     res_df["tech_domain"] = [t[0] for t in tags]
     res_df["work_type"] = [t[1] for t in tags]
 

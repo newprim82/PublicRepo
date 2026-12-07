@@ -610,15 +610,20 @@ class ScheduleSyncService:
         # 1. 카카오톡 작업 목록 (작업자 + 날짜별) 고속 인덱싱 매핑
         kakao_tasks_by_worker_date = {}
         if not kakao_df.empty and "worker_name" in kakao_df.columns:
-            for _, k_r in kakao_df.iterrows():
-                wn = k_r.get("worker_name")
-                k_st = k_r.get("start_time")
+            for k_dict in kakao_df.to_dict("records"):
+                wn = k_dict.get("worker_name")
+                k_st = k_dict.get("start_time")
                 if wn and pd.notna(k_st):
                     k_st_dt = k_st.to_pydatetime() if hasattr(k_st, "to_pydatetime") else k_st
                     if hasattr(k_st_dt, "date"):
-                        k_dict = k_r.to_dict()
                         k_dict["_parsed_st_dt"] = k_st_dt
                         kakao_tasks_by_worker_date.setdefault((wn, k_st_dt.date()), []).append(k_dict)
+
+        try:
+            from src.dashboard.common.ui_helpers import get_month_clamped_week_label as _get_week_label_fn
+        except Exception:
+            _get_week_label_fn = None
+        _week_label_cache: Dict[str, str] = {}
 
         outlook_converted_rows = []
 
@@ -695,10 +700,16 @@ class ScheduleSyncService:
                 date_str_val = st_dt_obj.strftime("%Y-%m-%d") if hasattr(st_dt_obj, "strftime") else ""
                 month_str_val = st_dt_obj.strftime("%Y-%m") if hasattr(st_dt_obj, "strftime") else ""
                 week_str_val = f"{st_dt_obj.isocalendar()[0]}-{st_dt_obj.isocalendar()[1]}주" if hasattr(st_dt_obj, "isocalendar") else ""
-                try:
-                    from src.dashboard.common.ui_helpers import get_month_clamped_week_label
-                    week_label_val = get_month_clamped_week_label(st_dt_obj)
-                except Exception:
+                if date_str_val in _week_label_cache:
+                    week_label_val = _week_label_cache[date_str_val]
+                elif _get_week_label_fn is not None:
+                    try:
+                        week_label_val = _get_week_label_fn(st_dt_obj)
+                    except Exception:
+                        week_label_val = f"{month_str_val} 주차"
+                    if date_str_val:
+                        _week_label_cache[date_str_val] = week_label_val
+                else:
                     week_label_val = f"{month_str_val} 주차"
 
                 if is_leave:
@@ -856,34 +867,39 @@ class ScheduleSyncService:
                     if "original_hours" not in combined_df.columns:
                         combined_df["original_hours"] = combined_df.get("actual_hours", 0.0)
 
-                    for mh, adj_h in adj_map.items():
-                        m = combined_df["msg_hash"] == mh
-                        if m.any():
-                            adj_float = float(adj_h)
-                            adj_mins = int(round(max(0.0, adj_float) * 60))
-                            combined_df.loc[m, "is_time_adjusted"] = True
-                            combined_df.loc[m, "actual_hours"] = adj_float
-                            combined_df.loc[m, "actual_minutes"] = adj_mins
-                            combined_df.loc[m, "estimated_hours"] = adj_float
-                            combined_df.loc[m, "total_hours"] = adj_float
-                            if "display_hours" in combined_df.columns:
-                                combined_df.loc[m, "display_hours"] = adj_float
+                    adj_series = combined_df["msg_hash"].map(adj_map)
+                    adj_mask = adj_series.notna()
+                    if adj_mask.any():
+                        adj_floats = adj_series[adj_mask].astype(float)
+                        adj_mins_s = (adj_floats.clip(lower=0.0) * 60.0).round().astype(int)
+                        combined_df.loc[adj_mask, "is_time_adjusted"] = True
+                        combined_df.loc[adj_mask, "actual_hours"] = adj_floats
+                        combined_df.loc[adj_mask, "actual_minutes"] = adj_mins_s
+                        combined_df.loc[adj_mask, "estimated_hours"] = adj_floats
+                        combined_df.loc[adj_mask, "total_hours"] = adj_floats
+                        if "display_hours" in combined_df.columns:
+                            combined_df.loc[adj_mask, "display_hours"] = adj_floats
 
-                            # 보정된 시간 기준으로 야간·주말 여부 재판정
-                            for idx in combined_df.index[m]:
-                                st_val = combined_df.at[idx, "start_time"] if "start_time" in combined_df.columns else None
-                                is_lv = bool(combined_df.at[idx, "is_leave"]) if "is_leave" in combined_df.columns else False
-                                if pd.notna(st_val) and not is_lv:
-                                    try:
-                                        st_dt = pd.to_datetime(st_val).to_pydatetime()
-                                        if getattr(st_dt, "tzinfo", None) is not None:
-                                            st_dt = st_dt.replace(tzinfo=None)
-                                        ed_dt = st_dt + timedelta(minutes=adj_mins)
-                                        raw_msg = str(combined_df.at[idx, "raw_start_message"] if "raw_start_message" in combined_df.columns else "")
-                                        combined_df.at[idx, "is_night_work"] = check_is_night_work(st_dt, ed_dt, raw_msg, adj_mins, adj_mins)
-                                        combined_df.at[idx, "is_weekend_work"] = check_is_weekend_work(st_dt, ed_dt, raw_msg, adj_mins, adj_mins)
-                                    except Exception:
-                                        pass
+                        has_st = "start_time" in combined_df.columns
+                        has_lv = "is_leave" in combined_df.columns
+                        has_raw = "raw_start_message" in combined_df.columns
+                        for idx in combined_df.index[adj_mask]:
+                            st_val = combined_df.at[idx, "start_time"] if has_st else None
+                            is_lv_raw = combined_df.at[idx, "is_leave"] if has_lv else False
+                            is_lv = bool(is_lv_raw) if pd.notna(is_lv_raw) else False
+                            if pd.notna(st_val) and not is_lv:
+                                try:
+                                    adj_mins_i = int(adj_mins_s.at[idx])
+                                    st_dt = pd.to_datetime(st_val).to_pydatetime()
+                                    if getattr(st_dt, "tzinfo", None) is not None:
+                                        st_dt = st_dt.replace(tzinfo=None)
+                                    ed_dt = st_dt + timedelta(minutes=adj_mins_i)
+                                    raw_val = combined_df.at[idx, "raw_start_message"] if has_raw else ""
+                                    raw_msg = str(raw_val) if pd.notna(raw_val) else ""
+                                    combined_df.at[idx, "is_night_work"] = check_is_night_work(st_dt, ed_dt, raw_msg, adj_mins_i, adj_mins_i)
+                                    combined_df.at[idx, "is_weekend_work"] = check_is_weekend_work(st_dt, ed_dt, raw_msg, adj_mins_i, adj_mins_i)
+                                except Exception:
+                                    pass
             except Exception as e_adj:
                 print(f"[보정 시간 오버라이드 알림]: {e_adj}")
 

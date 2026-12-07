@@ -65,5 +65,17 @@ class TestTaskTagger(unittest.TestCase):
         self.assertEqual(tagged_df.iloc[2]["tech_domain"], "일반 네트워크")
         self.assertEqual(tagged_df.iloc[2]["work_type"], "일반 업무")
 
+    def test_apply_task_tags_handles_duplicate_texts_consistently(self):
+        sample_df = pd.DataFrame([
+            {"task_description": "ACI Spine 점검", "raw_start_message": "", "client_name": "A사"},
+            {"task_description": "ACI Spine 점검", "raw_start_message": "", "client_name": "A사"},
+            {"task_description": "Nexus N9K 업그레이드", "raw_start_message": "", "client_name": "B사"},
+        ])
+        tagged_df = apply_task_tags(sample_df)
+        self.assertEqual(tagged_df.iloc[0]["tech_domain"], tagged_df.iloc[1]["tech_domain"])
+        self.assertEqual(tagged_df.iloc[0]["work_type"], tagged_df.iloc[1]["work_type"])
+        self.assertEqual(tagged_df.iloc[2]["tech_domain"], "Cisco Nexus")
+        self.assertEqual(tagged_df.iloc[2]["work_type"], "패치 / 업그레이드")
+
 if __name__ == "__main__":
     unittest.main()

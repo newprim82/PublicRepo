@@ -1,4 +1,4 @@
-# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 11:05 (Fix white text on light modal dialogs & alerts to high-contrast dark text)
+# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 15:30 (Performance optimizations: lazy view imports, vault meta TTL cache, vectorized sync/tagging)
 import os
 import sys
 from pathlib import Path

@@ -615,25 +615,61 @@ class DatabaseManager:
             conn = sqlite3.connect(str(config.LOCAL_DB_PATH))
             cursor = conn.cursor()
             
+            def _col_list(col_name: str, default: Any) -> list:
+                if col_name in df.columns:
+                    return df[col_name].tolist()
+                return [default] * len(df)
+
+            msg_hashes = _col_list("msg_hash", "")
+            log_types = _col_list("log_type", "작업")
+            worker_names = _col_list("worker_name", "")
+            worker_titles = _col_list("worker_title", "")
+            worker_teams = _col_list("worker_team", "")
+            client_names = _col_list("client_name", "")
+            task_descs = _col_list("task_description", "")
+            est_mins = _col_list("estimated_minutes", 0)
+            act_mins = _col_list("actual_minutes", 0)
+            start_times = _col_list("start_time", "")
+            end_times = _col_list("end_time", None)
+            statuses = _col_list("status", "COMPLETED")
+            is_nights = _col_list("is_night_work", False)
+            is_weekends = _col_list("is_weekend_work", False)
+            raw_starts = _col_list("raw_start_message", "")
+            raw_ends = _col_list("raw_end_message", "")
+
             batch_data = []
-            for _, r in df.iterrows():
-                msg_hash = r.get("msg_hash", "")
+            for (
+                msg_hash, log_type, worker_name, worker_title, worker_team,
+                client_name, task_desc, est_m, act_m, st_raw, ed_raw,
+                status, is_night, is_weekend, raw_s, raw_e
+            ) in zip(
+                msg_hashes, log_types, worker_names, worker_titles, worker_teams,
+                client_names, task_descs, est_mins, act_mins, start_times, end_times,
+                statuses, is_nights, is_weekends, raw_starts, raw_ends
+            ):
                 if not msg_hash:
                     continue
-                st_val = str(r.get("start_time", ""))[:16]
-                ed_raw = r.get("end_time")
+                st_val = str(st_raw if pd.notna(st_raw) else "")[:16]
                 ed_val = str(ed_raw)[:16] if pd.notna(ed_raw) and ed_raw else ""
+                est_i = int(est_m) if pd.notna(est_m) and est_m else 0
+                act_i = int(act_m) if pd.notna(act_m) and act_m else 0
                 batch_data.append((
-                    str(msg_hash), str(r.get("log_type", "작업")), str(r.get("worker_name", "")),
-                    str(r.get("worker_title", "")), str(r.get("worker_team", "")),
-                    str(r.get("client_name", "")), str(r.get("task_description", "")),
-                    int(r.get("estimated_minutes", 0) or 0), int(r.get("actual_minutes", 0) or 0),
-                    st_val, ed_val,
-                    str(r.get("status", "COMPLETED")),
-                    1 if r.get("is_night_work") else 0,
-                    1 if r.get("is_weekend_work") else 0,
-                    str(r.get("raw_start_message", "") or ""),
-                    str(r.get("raw_end_message", "") or "")
+                    str(msg_hash),
+                    str(log_type if pd.notna(log_type) else "작업"),
+                    str(worker_name if pd.notna(worker_name) else ""),
+                    str(worker_title if pd.notna(worker_title) else ""),
+                    str(worker_team if pd.notna(worker_team) else ""),
+                    str(client_name if pd.notna(client_name) else ""),
+                    str(task_desc if pd.notna(task_desc) else ""),
+                    est_i,
+                    act_i,
+                    st_val,
+                    ed_val,
+                    str(status if pd.notna(status) else "COMPLETED"),
+                    1 if bool(is_night) and pd.notna(is_night) else 0,
+                    1 if bool(is_weekend) and pd.notna(is_weekend) else 0,
+                    str(raw_s if pd.notna(raw_s) else ""),
+                    str(raw_e if pd.notna(raw_e) else ""),
                 ))
                 
             if batch_data:
