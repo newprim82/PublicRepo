@@ -38,19 +38,8 @@ def _get_cached_mom_cost_excel(trend_df: pd.DataFrame, selected_team: str) -> Op
 
 
 def render_cost_vault_gateway():
-    """🔒 제로-트러스트 비용 보안 금고 게이트웨이 UI"""
-    st.markdown("""
-    <div style="max-width: 620px; margin: 30px auto 20px auto; padding: 26px 32px; background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 12px; box-shadow: 0 8px 24px rgba(0, 45, 66, 0.08); text-align: center;">
-        <div style="font-size: 42px; margin-bottom: 8px;">🔐</div>
-        <div style="font-size: 20px; font-weight: 800; color: #002d42; letter-spacing: -0.4px;">
-            비용 데이터 제로-트러스트 보안 금고
-        </div>
-        <div style="font-size: 13px; color: #475569; margin-top: 8px; line-height: 1.6;">
-            서버 PC 및 Supabase 클라우드 DB가 통째로 해킹당해도 단가 및 금액이 유출되지 않도록 <b>군사 표준(PBKDF2 600,000회 + AES-256)</b>으로 암호화되어 보호 중입니다.<br>
-            비밀번호는 어디에도 영구 저장되지 않으며, 관리자 입력 시에만 브라우저 메모리(RAM)에서 일회성으로 복호화됩니다.
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
+    """🔒 비용 보안 금고 게이트웨이 UI"""
+    st.markdown("<div style='height: 24px;'></div>", unsafe_allow_html=True)
 
     col_l, col_m, col_r = st.columns([1, 1.8, 1])
     with col_m:
@@ -64,7 +53,7 @@ def render_cost_vault_gateway():
                 pw2 = st.text_input("🔑 마스터 비밀번호 확인", type="password", key="vault_setup_pw2", placeholder="비밀번호 다시 입력")
                 st.caption("⚠️ 웹 브라우저의 비밀번호 자동 완성 기능이 켜져 있는 경우, 기존 저장된 비밀번호 대신 새로 사용할 비용 금고 비밀번호를 직접 입력해 주세요.")
                 st.markdown("<div style='height: 8px;'></div>", unsafe_allow_html=True)
-                btn_setup = st.form_submit_button("🔒 비용 금고 생성 및 데이터 일괄 암호화 시작", type="primary", use_container_width=True)
+                btn_setup = st.form_submit_button("🔒 비용 금고 생성", type="primary", use_container_width=True)
 
                 if btn_setup:
                     if not pw1 or not pw2:
@@ -77,7 +66,7 @@ def render_cost_vault_gateway():
                         ok, msg = CostVaultService.setup_initial_vault(pw1)
                         if ok:
                             st.cache_data.clear()
-                            st.toast("✅ 보안 금고가 생성되었으며 기존 데이터가 암호화되었습니다!", icon="🔒")
+                            st.toast("✅ 보안 금고가 생성되었습니다.", icon="🔒")
                             st.rerun()
                         else:
                             st.error(f"❌ {msg}")
@@ -92,7 +81,7 @@ def render_cost_vault_gateway():
                 )
                 st.caption("⚠️ 웹 브라우저가 관리자 로그인 비밀번호를 자동으로 채워 넣었을 수 있습니다. 설정하신 비용 금고 마스터 비밀번호를 직접 입력해 주세요.")
                 st.markdown("<div style='height: 8px;'></div>", unsafe_allow_html=True)
-                btn_unlock = st.form_submit_button("🔓 금고 잠금 해제 (데이터 복호화)", type="primary", use_container_width=True)
+                btn_unlock = st.form_submit_button("🔓 금고 잠금 해제", type="primary", use_container_width=True)
 
                 if btn_unlock:
                     if not pw_input:

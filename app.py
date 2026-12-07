@@ -1,4 +1,4 @@
-# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 16:05 (Fix F5 session persistence via direct st.html cookies/Partitioned + v2 localStorage bridge)
+# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 16:12 (Remove encryption notice banner from cost vault password gateway)
 import os
 import sys
 from pathlib import Path
