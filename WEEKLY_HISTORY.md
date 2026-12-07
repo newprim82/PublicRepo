@@ -130,8 +130,8 @@
 
 <!-- AUTO-WEEKLY-START -->
 ### `2026-W50 (2026-12-07 ~ 12-13)`
-- **작업 요약**: 커밋 21건 (2026-12-07)
-- **버전 업**: `DEPLOY_BUILD_ID=20261207_1530_PERF_OPTIMIZATION` (`ceb7692`), `DEPLOY_BUILD_ID=20261207_1552_WEEKLY_EMAIL_VAULT_AUTO_UNLOCK` (`b125da2`), `DEPLOY_BUILD_ID=20261207_1605_AUTH_COOKIE_V2_BRIDGE` (`7f472e7`), `DEPLOY_BUILD_ID=20261207_1745_TECH_SUPPORT_INTERNAL_V2` (`8204307`), `DEPLOY_BUILD_ID=20261207_1755_TECH_SUPPORT_INTERNAL_V3` (`2a7e110`)
+- **작업 요약**: 커밋 22건 (2026-12-07)
+- **버전 업**: `DEPLOY_BUILD_ID=20261207_1530_PERF_OPTIMIZATION` (`ceb7692`), `DEPLOY_BUILD_ID=20261207_1552_WEEKLY_EMAIL_VAULT_AUTO_UNLOCK` (`b125da2`), `DEPLOY_BUILD_ID=20261207_1605_AUTH_COOKIE_V2_BRIDGE` (`7f472e7`), `DEPLOY_BUILD_ID=20261207_1745_TECH_SUPPORT_INTERNAL_V2` (`8204307`), `DEPLOY_BUILD_ID=20261207_1755_TECH_SUPPORT_INTERNAL_V3` (`2a7e110`), `DEPLOY_BUILD_ID=20261207_1756_TECH_SUPPORT_INTERNAL_V4` (`9ba2f26`)
 - **신규 기능**:
   - `2b289c1` feat(docs): add WEEKLY_HISTORY.md weekly archive and GitHub Actions auto-updater (12-07 12:42)
   - `b125da2` feat(security): auto-unlock cost vault before report sync with immediate relock and thread-safe isolation (12-07 15:52)
@@ -158,4 +158,5 @@
   - `41f8f40` docs: rename README.md to SYSTEM_GUIDE.md to hide auto-rendered README on GitHub (12-07 15:12)
   - `2108324` chore(ui): remove encryption notice box from cost vault password gateway (12-07 16:11)
   - `dbca275` chore(ui): remove vault reset expander from cost vault password screen (12-07 16:14)
+  - `9ba2f26` chore: rename summary table column header from 내부업무 주요 내역 to 비고 (12-07 17:56)
 <!-- AUTO-WEEKLY-END -->
