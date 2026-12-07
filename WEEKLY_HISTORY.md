@@ -130,7 +130,7 @@
 
 <!-- AUTO-WEEKLY-START -->
 ### `2026-W50 (2026-12-07 ~ 12-13)`
-- **작업 요약**: 커밋 14건 (2026-12-07)
+- **작업 요약**: 커밋 15건 (2026-12-07)
 - **버전 업**: `DEPLOY_BUILD_ID=20261207_1530_PERF_OPTIMIZATION` (`ceb7692`), `DEPLOY_BUILD_ID=20261207_1552_WEEKLY_EMAIL_VAULT_AUTO_UNLOCK` (`b125da2`), `DEPLOY_BUILD_ID=20261207_1605_AUTH_COOKIE_V2_BRIDGE` (`7f472e7`)
 - **신규 기능**:
   - `2b289c1` feat(docs): add WEEKLY_HISTORY.md weekly archive and GitHub Actions auto-updater (12-07 12:42)
@@ -142,6 +142,7 @@
   - `a3e50fa` feat: add Jeon-dam DB integration and quarterly/half/annual achievement report Excel generator (12-07 17:03)
 - **버그 수정**:
   - `7f472e7` fix(auth): persist browser session across F5 refresh via st.html cookie sync and v2 bridge (12-07 16:06)
+  - `203aa14` fix: call db_manager.get_hourly_rates in tech support report tab (12-07 17:05)
 - **성능·구조 개선**:
   - `ceb7692` perf(dashboard): eliminate redundant reloads & vault HTTP calls, vectorize sync/tagging, and lazy-load views (12-07 15:29)
 - **UI·스타일**:
