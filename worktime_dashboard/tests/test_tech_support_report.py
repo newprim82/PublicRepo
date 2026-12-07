@@ -491,10 +491,15 @@ class TestTechSupportReport(unittest.TestCase):
         self.assertEqual(ws["G16"].value, 480000)
         self.assertEqual(ws["H16"].value, 11080000)
         self.assertEqual(ws["I16"].value, "달성")  # 내부업무 합산 기준 달성 캐시!
-        # 월별 내부업무 원래 내용 요약 확인 (동일 작업명 2h+3h -> 5h 합산)
-        j16_txt = str(ws["J16"].value or "")
-        self.assertIn("경찰청 상부링 전환 (5h)", j16_txt)
-        self.assertIn("익스트림 DCN 세미나 (1h)", j16_txt)
+        # 첫번째 표 J열은 깔끔히 '-' 유지
+        self.assertEqual(ws["J16"].value, "-")
+        # 두번째 하단 [월별 상세 내역] 위치에 날짜별 내부업무 줄이 순서대로 들어가는지 확인
+        b_col_texts = [str(ws.cell(r, 2).value or "") for r in range(1, ws.max_row + 1)]
+        self.assertIn("  - 01/12 경찰청 상부링 전환 (2h)", b_col_texts)
+        self.assertIn("  - 01/13 경찰청 상부링 전환 (3h)", b_col_texts)
+        self.assertIn("  - 01/15 익스트림 DCN 세미나 (1h)", b_col_texts)
+        # 마지막 평가 기준(=C21~23) 참조 행도 밀림 없이 정확히 유지되는지 확인
+        self.assertTrue(any("10,600,000" in t or "11,080,000" in t for t in b_col_texts))
 
         ws_det = wb_val["전체내역"]
         self.assertIn("내부업무: 480,000원 (6시간)", str(ws_det["C3"].value or ""))

@@ -1,4 +1,4 @@
-# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 17:45 (Fix parser/report cache invalidation & internal work preview)
+# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 17:55 (Move internal work details to bottom monthly breakdown by date)
 import os
 import sys
 from pathlib import Path

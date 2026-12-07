@@ -57,41 +57,29 @@ def _fmt_hours_text(hours_val: float) -> str:
     return s
 
 
-def _build_internal_task_summary(
+def _build_internal_daily_lines(
     sub_internal: pd.DataFrame,
     include_author: bool = False,
-    max_items: Optional[int] = None,
-) -> Tuple[str, int]:
-    """해당 월 내부업무 원래 작업명 목록을 시간과 함께 요약 문자열 및 줄 수로 반환"""
+) -> List[str]:
+    """해당 월 내부업무 건을 작업일(MM/DD) 순으로 정렬해 하단 상세 내역용 줄 목록 생성"""
     if sub_internal is None or sub_internal.empty:
-        return "-", 1
+        return []
 
-    grouped: Dict[Tuple[str, str], float] = {}
-    order_keys: List[Tuple[str, str]] = []
-    for _, row in sub_internal.iterrows():
-        raw_task = re.sub(r"\s+", " ", str(row.get("task_name") or "")).strip() or "내부업무"
-        author = str(row.get("author_name") or "").strip() if include_author else ""
-        key = (author, raw_task)
-        hrs = float(pd.to_numeric(row.get("adj_support_hours"), errors="coerce") or 0.0)
-        if key not in grouped:
-            grouped[key] = 0.0
-            order_keys.append(key)
-        grouped[key] = round(grouped[key] + hrs, 2)
+    sort_cols = [c for c in ("work_date", "row_seq") if c in sub_internal.columns]
+    sorted_df = sub_internal.sort_values(sort_cols, ascending=True) if sort_cols else sub_internal
 
     lines: List[str] = []
-    display_keys = order_keys[:max_items] if (max_items and len(order_keys) > max_items) else order_keys
-    for author, task_txt in display_keys:
-        hrs_txt = _fmt_hours_text(grouped[(author, task_txt)])
-        prefix = f"{author}: " if author else ""
-        if len(order_keys) == 1:
-            lines.append(f"{prefix}{task_txt} ({hrs_txt}h)")
-        else:
-            lines.append(f"• {prefix}{task_txt} ({hrs_txt}h)")
-
-    if max_items and len(order_keys) > max_items:
-        lines.append(f"• 외 {len(order_keys) - max_items}건")
-
-    return ("\n".join(lines) if lines else "-"), max(1, len(lines))
+    for _, row in sorted_df.iterrows():
+        raw_date = str(row.get("work_date") or "").strip()
+        m_date = re.match(r"^\d{4}-(\d{2}-\d{2})$", raw_date)
+        date_prefix = f"{m_date.group(1).replace('-', '/')} " if m_date else (f"{raw_date} " if raw_date else "")
+        author = str(row.get("author_name") or "").strip()
+        author_prefix = f"[{author}] " if (include_author and author) else ""
+        raw_task = re.sub(r"\s+", " ", str(row.get("task_name") or "")).strip() or "내부업무"
+        hrs = float(pd.to_numeric(row.get("adj_support_hours"), errors="coerce") or 0.0)
+        hrs_txt = _fmt_hours_text(hrs)
+        lines.append(f"  - {date_prefix}{author_prefix}{raw_task} ({hrs_txt}h)")
+    return lines
 
 
 def normalize_team_key(team_name: str) -> str:
@@ -305,7 +293,7 @@ def _write_summary_sheet_xw(
     jd_by_m: Dict[int, int] = {m: 0 for m in months_in_period}
     internal_hrs_by_m: Dict[int, float] = {m: 0.0 for m in months_in_period}
     internal_amt_by_m: Dict[int, int] = {m: 0 for m in months_in_period}
-    internal_desc_by_m: Dict[int, Tuple[str, int]] = {m: ("-", 1) for m in months_in_period}
+    internal_daily_by_m: Dict[int, List[str]] = {m: [] for m in months_in_period}
 
     is_team_summary = bool(team_members_meta)
     if not df_calc.empty:
@@ -320,10 +308,9 @@ def _write_summary_sheet_xw(
                 if not sub_int.empty:
                     internal_hrs_by_m[m] = round(float(pd.to_numeric(sub_int["adj_support_hours"], errors="coerce").fillna(0).sum()), 2)
                     internal_amt_by_m[m] = int(round(float(pd.to_numeric(sub_int["adj_total_amount"], errors="coerce").fillna(0).sum())))
-                    internal_desc_by_m[m] = _build_internal_task_summary(
+                    internal_daily_by_m[m] = _build_internal_daily_lines(
                         sub_int,
                         include_author=is_team_summary,
-                        max_items=6 if is_team_summary else None,
                     )
 
     sum_site_actual = sum(site_by_m[m] for m in actual_months)
@@ -513,7 +500,6 @@ def _write_summary_sheet_xw(
     for i, m in enumerate(actual_months):
         r = actual_start_row + i
         r0 = r - 1
-        desc_txt, desc_lines = internal_desc_by_m[m]
         ws.write(r0, 1, f"{m}월", fmt["body_center"])
         ws.write_formula(r0, 2, _sumifs("W", m, "사이트"), fmt["body_num"], site_by_m[m])
         ws.write_formula(r0, 3, _sumifs("W", m, "전담"), fmt["body_num"], jd_by_m[m])
@@ -522,8 +508,8 @@ def _write_summary_sheet_xw(
         ws.write_formula(r0, 6, _sumifs("W", m, "내부업무"), fmt["body_num"], internal_amt_by_m[m])
         ws.write_formula(r0, 7, f"=E{r}+G{r}", fmt["body_num"], total_by_m[m])
         ws.write_formula(r0, 8, f'=IF(NOT(ISNUMBER($F$6)),"-",IF(H{r}>=$F$6,"달성","미달"))', fmt["body_center"], ach_status_by_m[m])
-        ws.write(r0, 9, desc_txt, fmt["body_wrap"] if desc_txt != "-" else fmt["body"])
-        ws.set_row(r0, max(20, min(140, 15 * desc_lines + 6)) if desc_txt != "-" else 20)
+        ws.write(r0, 9, "-", fmt["body"])
+        ws.set_row(r0, 20)
 
     # 실적 소계(또는 분기/반기 합계) 행
     sub_label = f"{actual_span_txt} 실적 소계" if has_forecast else f"{period_name} ({period_span_txt}) 합계"
@@ -769,7 +755,11 @@ def _write_summary_sheet_xw(
         _msg_line(cur_r, f'="[{m_title}] 합산 업적: "&TEXT(H{mr},"#,##0")&"원"', f"[{m_title}] 합산 업적: {m_tot_amt:,}원", bold=True)
         _msg_line(cur_r + 1, f'="• {m_rev_label}: "&TEXT(E{mr},"#,##0")&"원{m_rev_suffix}"', f"• {m_rev_label}: {m_amt:,}원{m_rev_suffix}")
         _msg_line(cur_r + 2, f'="• 내부업무: "&TEXT(G{mr},"#,##0")&"원 (총 "&IF(F{mr}=INT(F{mr}),TEXT(F{mr},"#,##0"),TEXT(F{mr},"#,##0.##"))&"시간)"', f"• 내부업무: {m_int_amt:,}원 (총 {_fmt_hours_text(m_int_h)}시간)")
-        cur_r += 4
+        cur_r += 3
+        for item_line in internal_daily_by_m[m]:
+            _msg_line(cur_r, item_line)
+            cur_r += 1
+        cur_r += 1
 
     _msg_line(cur_r, f"=C{r_crit1}", crit1_cache)
     _msg_line(cur_r + 1, f"=C{r_crit2}", "S: [초과 달성 기준 — 직급별 달성 금액 110% 초과 달성 10회]")

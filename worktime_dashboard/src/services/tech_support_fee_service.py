@@ -14,7 +14,7 @@ from ..common.time_utils import get_current_kst_time
 
 KOREAN_WEEKDAYS = ("월", "화", "수", "목", "금", "토", "일")
 INTERNAL_WORK_CATEGORY = "내부업무"
-TECH_SUPPORT_PARSER_VERSION = "2026.12.07-v2"
+TECH_SUPPORT_PARSER_VERSION = "2026.12.07-v3"
 
 TECH_SUPPORT_FEE_DDL = """-- 기술지원료 사이트·전담 월간 정산 내역 테이블 (worktime_tech_support_fees)
 CREATE TABLE IF NOT EXISTS public.worktime_tech_support_fees (
