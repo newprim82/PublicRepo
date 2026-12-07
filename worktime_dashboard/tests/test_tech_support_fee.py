@@ -14,6 +14,7 @@ from src.database.supabase_client import DatabaseManager
 from src.services.tech_support_fee_service import (
     DISPLAY_COLUMN_SPECS,
     build_display_dataframe,
+    build_export_filename,
     export_tech_support_excel,
     infer_billing_ym,
     parse_site_sheet_excel,
@@ -173,6 +174,16 @@ class TestTechSupportFee(unittest.TestCase):
                 self.assertTrue(dm.delete_tech_support_fees_by_month("2026-02"))
                 df_after_del = dm.fetch_tech_support_fees()
                 self.assertEqual(len(df_after_del), 3)
+
+    def test_build_export_filename_with_authors(self):
+        fname_no_author, _ = build_export_filename(["2026-10", "2026-09"], [])
+        self.assertEqual(fname_no_author, "기술지원료_사이트내역_2026-10_2026-09.xlsx")
+
+        fname_one_author, _ = build_export_filename(["2026-10", "2026-09"], ["이건주"])
+        self.assertEqual(fname_one_author, "기술지원료_사이트내역_2026-10_2026-09_이건주.xlsx")
+
+        fname_many_authors, _ = build_export_filename(["2026-01"], ["가", "나", "다", "라"])
+        self.assertEqual(fname_many_authors, "기술지원료_사이트내역_2026-01_가_외3명.xlsx")
 
 
 if __name__ == "__main__":

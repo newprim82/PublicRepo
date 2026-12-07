@@ -11,6 +11,7 @@ from ...services.tech_support_fee_service import (
     KOREAN_WEEKDAYS,
     TECH_SUPPORT_FEE_DDL,
     build_display_dataframe,
+    build_export_filename,
     export_tech_support_excel,
     parse_site_sheet_excel,
 )
@@ -304,12 +305,12 @@ def render_tech_support_fee_view():
             with act_l:
                 st.caption(f"표시 컬럼: 사이트명 ~ [금액조정] 비고 (작업일 뒤 요일 포함 · 총 {len(disp_df):,}행)")
             with act_r:
-                ym_tag = "_".join(sel_yms) if sel_yms else "전체누적"
-                excel_bytes = export_tech_support_excel(df_f, title_label=ym_tag)
+                export_fname, export_tag = build_export_filename(sel_yms, sel_authors)
+                excel_bytes = export_tech_support_excel(df_f, title_label=export_tag)
                 st.download_button(
                     label="📥 조회 결과 엑셀 다운로드",
                     data=excel_bytes,
-                    file_name=f"기술지원료_사이트내역_{ym_tag}.xlsx",
+                    file_name=export_fname,
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     use_container_width=True,
                 )

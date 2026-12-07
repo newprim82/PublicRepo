@@ -482,3 +482,25 @@ def export_tech_support_excel(df: pd.DataFrame, title_label: str = "기술지원
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+def build_export_filename(
+    selected_yms: Optional[List[str]] = None,
+    selected_authors: Optional[List[str]] = None,
+) -> Tuple[str, str]:
+    """조회 기준(귀속연월, 작성자명)을 반영한 엑셀 다운로드 파일명 및 타이틀 라벨 생성"""
+    clean_yms = [re.sub(r'[\\/:*?"<>|\s]+', "", str(y)) for y in (selected_yms or []) if str(y).strip()]
+    ym_tag = "_".join(clean_yms) if clean_yms else "전체누적"
+
+    clean_authors = [re.sub(r'[\\/:*?"<>|\s]+', "", str(a)) for a in (selected_authors or []) if str(a).strip()]
+    if clean_authors:
+        author_tag = (
+            "_".join(clean_authors)
+            if len(clean_authors) <= 3
+            else f"{clean_authors[0]}_외{len(clean_authors) - 1}명"
+        )
+        tag = f"{ym_tag}_{author_tag}"
+    else:
+        tag = ym_tag
+
+    return f"기술지원료_사이트내역_{tag}.xlsx", tag
