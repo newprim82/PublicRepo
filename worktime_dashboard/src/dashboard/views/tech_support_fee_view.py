@@ -323,97 +323,228 @@ def render_tech_support_fee_view():
             )
 
     # ----------------------------------------------------------
-    # 탭 2: 월별 엑셀 파일 업로드 · 검산 · Supabase DB 저장
+    # 탭 2: 월별 엑셀 파일 다중 업로드 · 검산 · Supabase DB 저장
     # ----------------------------------------------------------
     with tab_upload:
-        uploaded_file = st.file_uploader(
-            "매월 기술지원료 엑셀 파일(.xlsx)을 업로드하세요 (3번째 탭 '사이트' 자동 인식)",
+        last_report = st.session_state.pop("tsf_last_upload_report", None)
+        if last_report:
+            if last_report.get("all_supabase_synced"):
+                st.success(last_report["summary_msg"])
+            elif last_report.get("any_local_saved"):
+                st.warning(last_report["summary_msg"])
+            else:
+                st.error(last_report["summary_msg"])
+            if last_report.get("details"):
+                st.dataframe(
+                    pd.DataFrame(last_report["details"]),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+        uploaded_files = st.file_uploader(
+            "매월 기술지원료 엑셀 파일(.xlsx)을 업로드하세요 (여러 파일 동시 선택 가능 · 3번째 탭 '사이트' 자동 인식)",
             type=["xlsx"],
+            accept_multiple_files=True,
             key="tsf_excel_uploader",
         )
 
-        if uploaded_file is not None:
-            file_bytes = uploaded_file.getvalue()
-            file_hash = hashlib.md5(file_bytes).hexdigest()
+        if uploaded_files:
+            parsed_items: List[Dict[str, Any]] = []
+            parse_errors: List[tuple[str, str]] = []
 
-            try:
-                parsed = _cached_parse_site_excel(file_hash, file_bytes, uploaded_file.name)
-            except Exception as e:
-                st.error(f"❌ 엑셀 파싱 실패: {e}")
-                return
+            for idx, uf in enumerate(uploaded_files):
+                file_bytes = uf.getvalue()
+                file_hash = hashlib.md5(file_bytes).hexdigest()
+                try:
+                    parsed = _cached_parse_site_excel(file_hash, file_bytes, uf.name)
+                    parsed_items.append({
+                        "idx": idx,
+                        "filename": uf.name,
+                        "file_hash": file_hash,
+                        "parsed": parsed,
+                    })
+                except Exception as e:
+                    parse_errors.append((uf.name, str(e)))
 
-            recon = parsed["reconciliation"]
-            excel_totals = parsed["excel_totals"]
-            suggested_ym = parsed["suggested_billing_ym"]
+            for fname, err_msg in parse_errors:
+                st.error(f"❌ **{fname}** 파싱 실패 (저장 제외): {err_msg}")
 
-            c_ym, c_info = st.columns([2, 6])
-            with c_ym:
-                target_ym = st.text_input(
-                    "정산 귀속연월 (YYYY-MM)",
-                    value=suggested_ym,
-                    key=f"tsf_billing_ym_{file_hash}",
-                    help="월별 누적 집계를 위해 저장할 기준 연월입니다.",
-                ).strip()
-            with c_info:
-                st.markdown("<div style='height: 24px;'></div>", unsafe_allow_html=True)
-                if excel_totals is not None and recon["is_matched"]:
-                    st.success(
-                        f"✅ 시트 **'{parsed['sheet_name']}'** 정합성 100% 일치 · "
-                        f"상세 **{recon['detail_rows']:,}건** (요약행 {parsed['skipped_summary_rows']}건 제외) · "
-                        f"조정 공수 **{recon['parsed_adj_hours']:,.2f}h** · "
-                        f"조정 합계2 **{recon['parsed_adj_amount']:,}원**"
-                    )
-                elif excel_totals is not None:
-                    st.warning(
-                        f"⚠️ 엑셀 총합계 행과 파싱 합계에 차이가 있습니다. "
-                        f"[엑셀: {excel_totals['adj_task_count']:,}건 / {excel_totals['adj_support_hours']:,.2f}h / {excel_totals['adj_total_amount']:,}원] vs "
-                        f"[파싱: {recon['parsed_adj_count']:,}건 / {recon['parsed_adj_hours']:,.2f}h / {recon['parsed_adj_amount']:,}원]"
-                    )
+            if parsed_items:
+                st.markdown(f"##### 📋 업로드 파일별 귀속연월 확인 및 정합성 검산 ({len(parsed_items)}개 파일)")
+
+                invalid_yms: List[str] = []
+                ym_counter: Dict[str, List[str]] = {}
+
+                for item in parsed_items:
+                    parsed = item["parsed"]
+                    recon = parsed["reconciliation"]
+                    excel_totals = parsed["excel_totals"]
+                    suggested_ym = parsed["suggested_billing_ym"]
+
+                    try:
+                        c_name, c_ym, c_stat = st.columns([3.0, 1.5, 5.5], vertical_alignment="center")
+                    except TypeError:
+                        c_name, c_ym, c_stat = st.columns([3.0, 1.5, 5.5])
+
+                    with c_name:
+                        st.markdown(f"**📄 {item['filename']}**  \n:gray[시트: {parsed['sheet_name']} · 요약행 {parsed['skipped_summary_rows']}건 제외]")
+                    with c_ym:
+                        target_ym = st.text_input(
+                            "귀속연월 (YYYY-MM)",
+                            value=suggested_ym,
+                            key=f"tsf_billing_ym_{item['idx']}_{item['file_hash']}",
+                            label_visibility="collapsed" if len(parsed_items) > 1 and item["idx"] > 0 else "visible",
+                        ).strip()
+                    with c_stat:
+                        if excel_totals is not None and recon["is_matched"]:
+                            st.success(
+                                f"✅ 100% 일치 · **{recon['detail_rows']:,}건** · "
+                                f"**{recon['parsed_adj_hours']:,.2f}h** · "
+                                f"**{recon['parsed_adj_amount']:,}원**"
+                            )
+                        elif excel_totals is not None:
+                            st.warning(
+                                f"⚠️ 합계 차이 · 엑셀({excel_totals['adj_task_count']:,}건/{excel_totals['adj_support_hours']:,.2f}h/{excel_totals['adj_total_amount']:,}원) "
+                                f"vs 파싱({recon['parsed_adj_count']:,}건/{recon['parsed_adj_hours']:,.2f}h/{recon['parsed_adj_amount']:,}원)"
+                            )
+                        else:
+                            st.info(
+                                f"ℹ️ 파싱 완료 · **{recon['detail_rows']:,}건** · "
+                                f"**{recon['parsed_adj_hours']:,.2f}h** · "
+                                f"**{recon['parsed_adj_amount']:,}원**"
+                            )
+
+                    item["target_ym"] = target_ym
+                    if not re.match(r"^\d{4}-(0[1-9]|1[0-2])$", target_ym):
+                        invalid_yms.append(f"{item['filename']} ({target_ym or '공란'})")
+                    else:
+                        ym_counter.setdefault(target_ym, []).append(item["filename"])
+
+                dup_yms = {ym: names for ym, names in ym_counter.items() if len(names) > 1}
+                if invalid_yms:
+                    st.error(f"❌ 정산 귀속연월은 `YYYY-MM` 형식(예: `2026-01`)이어야 합니다: {', '.join(invalid_yms)}")
+                if dup_yms:
+                    dup_desc = ", ".join(f"{ym} ({len(names)}개 파일)" for ym, names in dup_yms.items())
+                    st.error(f"❌ 동일한 귀속연월이 중복 지정되었습니다: {dup_desc}. 각 파일의 귀속연월이 겹치지 않게 수정해 주세요.")
+
+                # 기존 DB 교체 대상 안내
+                existing_counts = (
+                    df_db["billing_ym"].value_counts().to_dict()
+                    if not df_db.empty and "billing_ym" in df_db.columns
+                    else {}
+                )
+                replace_targets = [
+                    f"{item['target_ym']} ({existing_counts[item['target_ym']]:,}건)"
+                    for item in parsed_items
+                    if item["target_ym"] in existing_counts and item["target_ym"] not in dup_yms
+                ]
+                if replace_targets:
+                    st.warning(f"⚠️ 이미 DB에 저장된 월은 새 엑셀 내역으로 교체(덮어쓰기)됩니다: {', '.join(replace_targets)}")
+
+                # 통합 합계 & 파일 선택 미리보기
+                total_rows_all = sum(item["parsed"]["reconciliation"]["detail_rows"] for item in parsed_items)
+                total_hours_all = sum(item["parsed"]["reconciliation"]["parsed_adj_hours"] for item in parsed_items)
+                total_amt_all = sum(item["parsed"]["reconciliation"]["parsed_adj_amount"] for item in parsed_items)
+
+                if len(parsed_items) == 1:
+                    sel_preview_item = parsed_items[0]
                 else:
                     st.info(
-                        f"ℹ️ 시트 **'{parsed['sheet_name']}'** 파싱 완료: 상세 **{recon['detail_rows']:,}건** / "
-                        f"조정 공수 **{recon['parsed_adj_hours']:,.2f}h** / 조정 합계2 **{recon['parsed_adj_amount']:,}원**"
+                        f"📦 **일괄 업로드 총계**: {len(parsed_items)}개 파일 · "
+                        f"**{total_rows_all:,}건** · 조정 공수 **{total_hours_all:,.2f}h** · "
+                        f"조정 합계2 **{total_amt_all:,}원**"
                     )
+                    preview_labels = [
+                        f"[{it['target_ym'] or '?'}] {it['filename']} ({it['parsed']['reconciliation']['detail_rows']:,}건)"
+                        for it in parsed_items
+                    ]
+                    sel_idx = st.selectbox(
+                        "미리보기 파일 선택",
+                        options=list(range(len(parsed_items))),
+                        format_func=lambda i: preview_labels[i],
+                        key="tsf_multi_preview_sel",
+                    )
+                    sel_preview_item = parsed_items[sel_idx]
 
-            ym_valid = bool(re.match(r"^\d{4}-(0[1-9]|1[0-2])$", target_ym))
-            if not ym_valid:
-                st.error("❌ 정산 귀속연월은 `YYYY-MM` 형식(예: `2026-01`)으로 입력해 주세요.")
+                preview_df = build_display_dataframe(
+                    pd.DataFrame(sel_preview_item["parsed"]["records"]),
+                    include_billing_ym=False,
+                )
+                st.caption(
+                    f"적재 예정 미리보기 · `{sel_preview_item['filename']}` "
+                    f"(상위 50건 / 전체 {len(preview_df):,}건 · 작업일 뒤 요일 자동 추가)"
+                )
+                st.dataframe(
+                    preview_df.head(50),
+                    use_container_width=True,
+                    hide_index=True,
+                    height=340,
+                    column_config=_build_column_config(list(preview_df.columns)),
+                )
 
-            preview_df = build_display_dataframe(pd.DataFrame(parsed["records"]), include_billing_ym=False)
-            st.caption(f"적재 예정 미리보기 (상위 50건 · 전체 {len(preview_df):,}건 · 작업일 뒤 요일 자동 추가)")
-            st.dataframe(
-                preview_df.head(50),
-                use_container_width=True,
-                hide_index=True,
-                height=380,
-                column_config=_build_column_config(list(preview_df.columns)),
-            )
+                can_save = not invalid_yms and not dup_yms
+                btn_label = (
+                    f"☁️ {parsed_items[0]['target_ym'] or '해당 월'} 기술지원료 {total_rows_all:,}건 DB 저장"
+                    if len(parsed_items) == 1
+                    else f"☁️ {len(parsed_items)}개 파일 (총 {total_rows_all:,}건) DB 일괄 저장"
+                )
+                batch_key = "_".join(it["file_hash"][:8] for it in parsed_items)
 
-            will_replace = target_ym in existing_months
-            if will_replace:
-                existing_cnt = int((df_db["billing_ym"] == target_ym).sum())
-                st.warning(f"⚠️ 이미 **{target_ym}** 데이터가 DB에 **{existing_cnt:,}건** 저장되어 있습니다. 저장 시 해당 월 데이터를 새 엑셀 내역으로 깔끔하게 교체합니다.")
+                if st.button(
+                    btn_label,
+                    type="primary",
+                    disabled=not can_save,
+                    use_container_width=True,
+                    key=f"btn_tsf_save_batch_{batch_key}",
+                ):
+                    progress = st.progress(0, text="DB 일괄 저장을 준비하고 있습니다...")
+                    results_summary: List[Dict[str, Any]] = []
+                    total_saved_rows = 0
+                    all_sb_ok = True
+                    any_local_ok = False
 
-            if st.button(
-                f"☁️ {target_ym or '해당 월'} 기술지원료 {recon['detail_rows']:,}건 DB 저장",
-                type="primary",
-                disabled=not ym_valid,
-                use_container_width=True,
-                key=f"btn_tsf_save_{file_hash}",
-            ):
-                rows_to_save = _apply_billing_ym_to_records(parsed["records"], target_ym)
-                with st.spinner(f"{target_ym} 데이터를 DB에 저장하는 중입니다..."):
-                    res = db_manager.replace_tech_support_fees_by_month(target_ym, rows_to_save)
+                    for step_i, item in enumerate(parsed_items, start=1):
+                        ym_val = item["target_ym"]
+                        progress.progress(
+                            (step_i - 1) / len(parsed_items),
+                            text=f"[{step_i}/{len(parsed_items)}] {ym_val} ({item['filename']}) 저장 중...",
+                        )
+                        rows_to_save = _apply_billing_ym_to_records(item["parsed"]["records"], ym_val)
+                        res = db_manager.replace_tech_support_fees_by_month(ym_val, rows_to_save)
 
-                if res["supabase_synced"]:
-                    st.toast(f"✅ Supabase + 로컬 DB에 {target_ym} ({res['saved_count']:,}건) 저장 완료!", icon="☁️")
-                    st.success(f"☁️ **Supabase 클라우드 DB 저장 완료**: `{target_ym}` 귀속 **{res['saved_count']:,}건**이 적재되었습니다.")
+                        if res["supabase_synced"]:
+                            status_txt = "✅ Supabase + 로컬 저장 완료"
+                        elif res["local_saved"]:
+                            status_txt = f"⚠️ 로컬만 저장 (Supabase 오류: {res['error'][:80]})"
+                            all_sb_ok = False
+                        else:
+                            status_txt = f"❌ 저장 실패: {res['error'][:80]}"
+                            all_sb_ok = False
+
+                        if res["local_saved"]:
+                            any_local_ok = True
+                        total_saved_rows += int(res["saved_count"])
+
+                        results_summary.append({
+                            "파일명": item["filename"],
+                            "귀속연월": ym_val,
+                            "저장건수": f"{res['saved_count']:,}건",
+                            "처리결과": status_txt,
+                        })
+                        progress.progress(step_i / len(parsed_items), text=f"[{step_i}/{len(parsed_items)}] {ym_val} 완료")
+
+                    if all_sb_ok:
+                        summary_msg = f"☁️ **Supabase 클라우드 DB 일괄 저장 완료**: {len(parsed_items)}개 파일, 총 **{total_saved_rows:,}건** 적재되었습니다."
+                        st.toast(f"✅ {len(parsed_items)}개 파일 ({total_saved_rows:,}건) DB 저장 완료!", icon="☁️")
+                    elif any_local_ok:
+                        summary_msg = f"💾 **일부 항목이 로컬 DB에만 저장되었습니다** (총 {total_saved_rows:,}건). 아래 상세 내역을 확인해 주세요."
+                    else:
+                        summary_msg = "❌ **일괄 저장에 실패했습니다.** 아래 상세 내역을 확인해 주세요."
+
+                    st.session_state["tsf_last_upload_report"] = {
+                        "all_supabase_synced": all_sb_ok,
+                        "any_local_saved": any_local_ok,
+                        "summary_msg": summary_msg,
+                        "details": results_summary,
+                    }
                     st.rerun()
-                elif res["local_saved"]:
-                    st.warning(
-                        f"💾 **로컬 DB({res['saved_count']:,}건)에는 저장되었으나 Supabase 클라우드 동기화에 실패했습니다.**\n\n"
-                        f"사유: `{res['error']}`\n\n"
-                        "상단의 Supabase 테이블 생성 SQL이 실행되었는지 확인해 주세요."
-                    )
-                else:
-                    st.error(f"❌ 저장에 실패했습니다: {res['error']}")
