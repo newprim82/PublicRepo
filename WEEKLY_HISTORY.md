@@ -129,5 +129,8 @@
 ## 🔄 자동 누적 히스토리 (`2026-12-07 11:32+09:00` 이후)
 
 <!-- AUTO-WEEKLY-START -->
-*(2026-12-07 11:32 KST 이후 새로운 커밋이 `main`에 반영되면 주차별로 자동 기록됩니다.)*
+### `2026-W50 (2026-12-07 ~ 12-13)`
+- **작업 요약**: 커밋 1건 (2026-12-07)
+- **신규 기능**:
+  - `2b289c1` feat(docs): add WEEKLY_HISTORY.md weekly archive and GitHub Actions auto-updater (12-07 12:42)
 <!-- AUTO-WEEKLY-END -->
