@@ -130,9 +130,12 @@
 
 <!-- AUTO-WEEKLY-START -->
 ### `2026-W50 (2026-12-07 ~ 12-13)`
-- **작업 요약**: 커밋 2건 (2026-12-07)
+- **작업 요약**: 커밋 3건 (2026-12-07)
+- **버전 업**: `DEPLOY_BUILD_ID=20261207_1530_PERF_OPTIMIZATION` (`ceb7692`)
 - **신규 기능**:
   - `2b289c1` feat(docs): add WEEKLY_HISTORY.md weekly archive and GitHub Actions auto-updater (12-07 12:42)
+- **성능·구조 개선**:
+  - `ceb7692` perf(dashboard): eliminate redundant reloads & vault HTTP calls, vectorize sync/tagging, and lazy-load views (12-07 15:29)
 - **테스트·문서·기타**:
   - `41f8f40` docs: rename README.md to SYSTEM_GUIDE.md to hide auto-rendered README on GitHub (12-07 15:12)
 <!-- AUTO-WEEKLY-END -->
