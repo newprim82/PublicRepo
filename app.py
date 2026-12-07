@@ -1,4 +1,4 @@
-# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 10:20 (Fix Py3.11 typing imports for GH Actions & defer collector email backup to 09:30)
+# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 10:40 (Auto-open dashboard & protect collector singleton on update_and_run)
 import os
 import sys
 from pathlib import Path

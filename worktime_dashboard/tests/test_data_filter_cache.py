@@ -1,6 +1,7 @@
+import sys
 import unittest
 import pandas as pd
-from src.dashboard.app import get_cached_filtered_data, NON_DATA_PAGES
+from src.dashboard.app import get_cached_filtered_data, NON_DATA_PAGES, clear_all_web_caches
 
 class TestDataFilterCache(unittest.TestCase):
     def setUp(self):
@@ -124,6 +125,17 @@ class TestDataFilterCache(unittest.TestCase):
         )
         self.assertTrue(df_final.empty)
         self.assertTrue(df_base.empty)
+
+    def test_clear_all_web_caches_preserves_collector_singleton(self):
+        """캐시 초기화 시 백그라운드 수집기 싱글톤 모듈이 sys.modules에서 제거되지 않는지 검증"""
+        import src.collector.kakao_auto_collector as kac_mod
+        saved_modules = dict(sys.modules)
+        try:
+            clear_all_web_caches()
+            self.assertIn("src.collector.kakao_auto_collector", sys.modules)
+            self.assertIs(sys.modules["src.collector.kakao_auto_collector"], kac_mod)
+        finally:
+            sys.modules.update(saved_modules)
 
 if __name__ == "__main__":
     unittest.main()
