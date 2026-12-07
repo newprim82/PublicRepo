@@ -131,9 +131,9 @@ def _prepare_report_dataframe(
     ).fillna(0).astype(int)
     work_year = work_year[work_year["month_num"].between(1, 12)]
 
-    # 전담 '공통' 행은 개인/팀 실적 요약에서 제외
+    # 전담 '공통' 및 '(비어 있음)' 비실명 행은 개인/팀 실적 요약에서 제외
     work_year["author_name"] = work_year["author_name"].fillna("").astype(str).str.strip()
-    work_year = work_year[~work_year["author_name"].isin(["", "공통"])]
+    work_year = work_year[~work_year["author_name"].isin(["", "공통", "(비어 있음)", "nan", "None", "-"])]
 
     # 연도 기준 실제 DB 적재 완료 월 개수 (1~10월 적재 시 10)
     all_loaded_months_in_year = sorted(work_year["month_num"].unique().tolist())

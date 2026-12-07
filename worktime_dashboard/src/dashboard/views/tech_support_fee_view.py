@@ -29,9 +29,77 @@ from ...services.tech_support_report_service import (
 from .cost_estimation_view import render_cost_vault_gateway
 
 
+@st.cache_data(ttl=120, show_spinner=False)
+def _get_cached_tech_support_fees() -> pd.DataFrame:
+    """Supabase 반복 네트워크 조회 방지용 기술지원료 원장 캐시"""
+    return db_manager.fetch_tech_support_fees()
+
+
 @st.cache_data(show_spinner=False)
 def _cached_parse_site_excel(file_hash: str, file_bytes: bytes, filename: str) -> Dict[str, Any]:
     return parse_tech_support_excel(file_bytes, filename=filename, include_jeondam=True)
+
+
+@st.cache_data(max_entries=16, show_spinner=False)
+def _cached_author_report(
+    db_sig: tuple,
+    author_name: str,
+    year: int,
+    period_key: str,
+    hourly_rate_override: int,
+    annual_b_target: int,
+) -> bytes:
+    df_db = _get_cached_tech_support_fees()
+    return generate_author_achievement_excel(
+        df_all=df_db,
+        author_name=author_name,
+        year=year,
+        period_key=period_key,
+        team_mappings=TeamService.get_team_mappings(),
+        hourly_rates=db_manager.get_hourly_rates(),
+        hourly_rate_override=hourly_rate_override if hourly_rate_override > 0 else None,
+        annual_b_target=annual_b_target if annual_b_target > 0 else None,
+    )
+
+
+@st.cache_data(max_entries=8, show_spinner=False)
+def _cached_authors_zip(
+    db_sig: tuple,
+    author_names: tuple,
+    year: int,
+    period_key: str,
+    annual_b_target: int,
+) -> bytes:
+    df_db = _get_cached_tech_support_fees()
+    return generate_authors_zip_bundle(
+        df_all=df_db,
+        author_names=list(author_names),
+        year=year,
+        period_key=period_key,
+        team_mappings=TeamService.get_team_mappings(),
+        hourly_rates=db_manager.get_hourly_rates(),
+        annual_b_target=annual_b_target if annual_b_target > 0 else None,
+    )
+
+
+@st.cache_data(max_entries=12, show_spinner=False)
+def _cached_team_report(
+    db_sig: tuple,
+    team_name: str,
+    year: int,
+    period_key: str,
+    annual_b_target: int,
+) -> bytes:
+    df_db = _get_cached_tech_support_fees()
+    return generate_team_achievement_excel(
+        df_all=df_db,
+        team_name=team_name,
+        year=year,
+        period_key=period_key,
+        team_mappings=TeamService.get_team_mappings(),
+        hourly_rates=db_manager.get_hourly_rates(),
+        annual_b_target=annual_b_target if annual_b_target > 0 else None,
+    )
 
 
 def _apply_billing_ym_to_records(records: List[Dict[str, Any]], billing_ym: str) -> List[Dict[str, Any]]:
@@ -68,6 +136,229 @@ def _build_column_config(columns: List[str]) -> Dict[str, Any]:
         "[금액조정] 비고": st.column_config.TextColumn("[금액조정] 비고", width="medium"),
     }
     return {c: cfg[c] for c in columns if c in cfg}
+
+
+NON_PERSON_AUTHORS = {"", "공통", "(비어 있음)", "nan", "None", "-"}
+
+
+@st.fragment
+def _render_report_generator_fragment(df_db: pd.DataFrame, existing_months: List[str]):
+    """분기·반기·연 업적 요약 보고서 UI (작성자 기준 / 팀 기준 독립 카드 분리 + fragment 고속 반응)"""
+    st.markdown("""
+    <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 5px solid #1f4e79; border-radius: 8px; padding: 11px 15px; margin-bottom: 14px; font-size: 13px; color: #0f172a; line-height: 1.55;">
+        <span style="font-weight: 800; color: #1f4e79;">📑 업적 요약 보고서</span>
+        DB에 누적된 <b>사이트 + 전담</b> 데이터를 바탕으로 <b>[업적요약] + [전체내역]</b> 수식 연동 엑셀을 생성합니다.
+        <b>연간</b> 선택 시 미집계 잔여 월은 실적 월평균 예상매출로 자동 반영되며, <b>분기·반기</b>는 확정 실적만 집계됩니다.
+        (연차·교육 등 내부업무는 다운로드 후 <code>[전체내역]</code> 하단 점선 영역에 추가 입력하면 즉시 자동 합산됩니다.)
+    </div>
+    """, unsafe_allow_html=True)
+
+    team_mappings = TeamService.get_team_mappings()
+    hourly_rates = db_manager.get_hourly_rates()
+
+    years_avail = sorted(
+        {int(str(ym)[:4]) for ym in existing_months if len(str(ym)) >= 4 and str(ym)[:4].isdigit()},
+        reverse=True,
+    )
+    r_c1, r_c2, r_c3, r_c4 = st.columns([1.2, 2.3, 2.0, 2.0])
+    with r_c1:
+        sel_year = st.selectbox("기준 연도", options=years_avail, key="tsf_rep_year")
+    with r_c2:
+        period_type = st.selectbox(
+            "집계 기간 단위",
+            options=["연간 (1~12월 · 잔여월 예상 포함)", "반기 (확정 실적)", "분기 (확정 실적)"],
+            key="tsf_rep_period_type",
+        )
+    with r_c3:
+        if period_type.startswith("반기"):
+            period_key = st.selectbox(
+                "반기 선택",
+                options=["H1", "H2"],
+                format_func=lambda k: "상반기 (1~6월)" if k == "H1" else "하반기 (7~12월)",
+                key="tsf_rep_half",
+            )
+        elif period_type.startswith("분기"):
+            period_key = st.selectbox(
+                "분기 선택",
+                options=["Q1", "Q2", "Q3", "Q4"],
+                format_func=lambda k: {"Q1": "1분기 (1~3월)", "Q2": "2분기 (4~6월)", "Q3": "3분기 (7~9월)", "Q4": "4분기 (10~12월)"}[k],
+                key="tsf_rep_quarter",
+            )
+        else:
+            st.text_input("세부 기간", value="전체 (1~12월)", disabled=True, key="tsf_rep_annual_lbl")
+            period_key = "annual"
+    with r_c4:
+        annual_b_target = st.number_input(
+            "연 B등급 기준 (원 · 0=미입력)",
+            min_value=0,
+            step=10000000,
+            value=0,
+            help="0으로 두면 엑셀 E6 셀이 비워진 채 생성되며, 다운로드 후 E6 셀에 직접 입력하면 C등급/월 초과달성 기준이 자동 계산됩니다.",
+            key="tsf_rep_b_target",
+        )
+
+    year_df = df_db[df_db["billing_ym"].astype(str).str.startswith(f"{sel_year}-")].copy()
+    valid_authors = sorted(
+        a for a in year_df["author_name"].dropna().astype(str).str.strip().unique()
+        if a not in NON_PERSON_AUTHORS
+    )
+
+    all_teams_cand = list(TeamService.get_all_teams())
+    for a_name in valid_authors:
+        sub_a = year_df[year_df["author_name"] == a_name]
+        raw_d = str(sub_a["author_dept"].iloc[0]) if not sub_a.empty else ""
+        rt = resolve_worker_team(a_name, raw_d, team_mappings)
+        if rt and rt != "미지정" and all(normalize_team_key(rt) != normalize_team_key(t) for t in all_teams_cand):
+            all_teams_cand.append(rt)
+
+    db_sig = (
+        len(df_db),
+        int(pd.to_numeric(df_db["adj_total_amount"], errors="coerce").fillna(0).sum()),
+        tuple(existing_months),
+    )
+    b_target_int = int(annual_b_target)
+    p_label = PERIOD_LABELS.get(period_key, period_key)
+
+    col_author, col_team = st.columns(2, gap="medium")
+
+    # 1) 좌측 독립 칸: 👤 작성자 기준 보고서
+    with col_author:
+        with st.container(border=True):
+            st.markdown("##### 👤 작성자 기준 보고서")
+            st.caption("1명 선택 시 `[업적요약] + [전체내역]` 엑셀, 2명 이상 선택 시 개인별 파일 ZIP 묶음을 다운로드합니다.")
+            a_col1, a_col2 = st.columns([2.2, 1.3])
+            with a_col1:
+                sel_rep_authors = st.multiselect(
+                    "작성자 선택",
+                    options=valid_authors,
+                    default=[],
+                    placeholder="작성자를 선택하세요",
+                    key="tsf_rep_authors",
+                )
+            with a_col2:
+                default_rate_val = 80000
+                if len(sel_rep_authors) == 1:
+                    sub_one = year_df[year_df["author_name"] == sel_rep_authors[0]]
+                    jt_series = sub_one["job_title"].replace("", pd.NA).dropna() if not sub_one.empty else pd.Series(dtype=str)
+                    jt_one = str(jt_series.iloc[0]) if not jt_series.empty else ""
+                    default_rate_val = resolve_worker_hourly_rate(sub_one, job_title=jt_one, hourly_rates=hourly_rates)
+                rate_override = st.number_input(
+                    "시간당 단가 (원)",
+                    min_value=0,
+                    step=5000,
+                    value=int(default_rate_val),
+                    disabled=(len(sel_rep_authors) != 1),
+                    key="tsf_rep_rate_override",
+                )
+
+            if not sel_rep_authors:
+                st.info("위에서 작성자를 선택하면 실적 요약과 다운로드 버튼이 나타납니다.")
+            else:
+                df_prev, _, max_m = _prepare_report_dataframe(
+                    df_db, sel_year, period_key, team_mappings=team_mappings,
+                    author_name=sel_rep_authors[0] if len(sel_rep_authors) == 1 else None,
+                )
+                if len(sel_rep_authors) > 1 and not df_prev.empty:
+                    df_prev = df_prev[df_prev["author_name"].isin(sel_rep_authors)]
+
+                cat_series = (
+                    df_prev["fee_category"]
+                    if (not df_prev.empty and "fee_category" in df_prev.columns)
+                    else pd.Series("사이트", index=df_prev.index)
+                )
+                site_sum = int(df_prev[cat_series == "사이트"]["adj_total_amount"].sum()) if not df_prev.empty else 0
+                jeondam_sum = int(df_prev[cat_series == "전담"]["adj_total_amount"].sum()) if not df_prev.empty else 0
+                tot_sum = site_sum + jeondam_sum
+
+                st.markdown(f"""
+                <div class="tsf-kpi-row">
+                    <div class="tsf-kpi-card teal"><div class="tsf-kpi-label">기본매출 (사이트)</div><div class="tsf-kpi-val" style="font-size:19px;">{site_sum:,}원</div><div class="tsf-kpi-sub">{len(df_prev):,}건</div></div>
+                    <div class="tsf-kpi-card blue"><div class="tsf-kpi-label">기본매출 (전담)</div><div class="tsf-kpi-val" style="font-size:19px;">{jeondam_sum:,}원</div><div class="tsf-kpi-sub">{sel_year} {p_label}</div></div>
+                    <div class="tsf-kpi-card amber"><div class="tsf-kpi-label">합계</div><div class="tsf-kpi-val" style="font-size:19px;">{tot_sum:,}원</div><div class="tsf-kpi-sub">{'잔여월 예상 포함' if period_key == 'annual' and max_m < 12 else '확정 실적'}</div></div>
+                </div>
+                """, unsafe_allow_html=True)
+
+                if len(sel_rep_authors) == 1:
+                    target_a = sel_rep_authors[0]
+                    rep_bytes = _cached_author_report(
+                        db_sig, target_a, sel_year, period_key, int(rate_override), b_target_int,
+                    )
+                    st.download_button(
+                        label=f"📥 {target_a} · {sel_year}년 {p_label} 업적 요약 다운로드",
+                        data=rep_bytes,
+                        file_name=f"업적요약_{sel_year}년_{p_label}_{target_a}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        type="primary",
+                        use_container_width=True,
+                        key="btn_tsf_rep_dl_author",
+                    )
+                else:
+                    zip_bytes = _cached_authors_zip(
+                        db_sig, tuple(sel_rep_authors), sel_year, period_key, b_target_int,
+                    )
+                    st.download_button(
+                        label=f"📦 {len(sel_rep_authors)}명 개인별 업적 요약 ZIP 다운로드",
+                        data=zip_bytes,
+                        file_name=f"업적요약_{sel_year}년_{p_label}_{len(sel_rep_authors)}명.zip",
+                        mime="application/zip",
+                        type="primary",
+                        use_container_width=True,
+                        key="btn_tsf_rep_dl_zip",
+                    )
+
+    # 2) 우측 독립 칸: 🏢 팀 기준 보고서
+    with col_team:
+        with st.container(border=True):
+            st.markdown("##### 🏢 팀 기준 보고서")
+            st.caption("`[팀_업적요약]`(팀원 비교표 포함) + 소속 팀원별 개별 시트 + `[전체내역]`을 한 파일로 생성합니다.")
+            sel_rep_team = st.selectbox(
+                "소속 팀 선택",
+                options=all_teams_cand,
+                index=None,
+                placeholder="소속 팀을 선택하세요",
+                key="tsf_rep_team",
+            )
+
+            if not sel_rep_team:
+                st.info("위에서 소속 팀을 선택하면 팀 실적 요약과 다운로드 버튼이 나타납니다.")
+            else:
+                df_prev_t, _, _ = _prepare_report_dataframe(
+                    df_db, sel_year, period_key, team_mappings=team_mappings, team_name=sel_rep_team,
+                )
+                if df_prev_t.empty:
+                    st.warning(f"'{sel_rep_team}'의 {sel_year}년 {p_label} 기간 내 적재 데이터가 없습니다.")
+                else:
+                    cat_series_t = (
+                        df_prev_t["fee_category"]
+                        if "fee_category" in df_prev_t.columns
+                        else pd.Series("사이트", index=df_prev_t.index)
+                    )
+                    site_sum_t = int(df_prev_t[cat_series_t == "사이트"]["adj_total_amount"].sum())
+                    jeondam_sum_t = int(df_prev_t[cat_series_t == "전담"]["adj_total_amount"].sum())
+                    tot_sum_t = site_sum_t + jeondam_sum_t
+                    member_cnt = df_prev_t["author_name"].nunique()
+
+                    st.markdown(f"""
+                    <div class="tsf-kpi-row">
+                        <div class="tsf-kpi-card teal"><div class="tsf-kpi-label">팀 사이트 매출</div><div class="tsf-kpi-val" style="font-size:19px;">{site_sum_t:,}원</div><div class="tsf-kpi-sub">{member_cnt}명 · {len(df_prev_t):,}건</div></div>
+                        <div class="tsf-kpi-card blue"><div class="tsf-kpi-label">팀 전담 매출</div><div class="tsf-kpi-val" style="font-size:19px;">{jeondam_sum_t:,}원</div><div class="tsf-kpi-sub">{sel_year} {p_label}</div></div>
+                        <div class="tsf-kpi-card amber"><div class="tsf-kpi-label">팀 합계</div><div class="tsf-kpi-val" style="font-size:19px;">{tot_sum_t:,}원</div><div class="tsf-kpi-sub">총 {member_cnt + 2}개 시트 생성</div></div>
+                    </div>
+                    """, unsafe_allow_html=True)
+
+                    team_bytes = _cached_team_report(
+                        db_sig, sel_rep_team, sel_year, period_key, b_target_int,
+                    )
+                    clean_team = re.sub(r'[\\/:*?"<>|\s]+', "", sel_rep_team)
+                    st.download_button(
+                        label=f"📥 {sel_rep_team} · {sel_year}년 {p_label} 통합 엑셀 다운로드",
+                        data=team_bytes,
+                        file_name=f"팀업적요약_{sel_year}년_{p_label}_{clean_team}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        type="primary",
+                        use_container_width=True,
+                        key="btn_tsf_rep_dl_team",
+                    )
 
 
 def render_tech_support_fee_view():
@@ -163,8 +454,8 @@ def render_tech_support_fee_view():
             if st.button("🔄 Supabase 테이블 연결 다시 확인", key="btn_tsf_recheck_sb"):
                 st.rerun()
 
-    # 기존 저장 데이터 조회
-    df_db = db_manager.fetch_tech_support_fees()
+    # 기존 저장 데이터 조회 (TTL 캐시로 탭/위젯 조작 시 즉각 반응)
+    df_db = _get_cached_tech_support_fees()
     existing_months = (
         sorted(df_db["billing_ym"].dropna().astype(str).unique(), reverse=True)
         if not df_db.empty and "billing_ym" in df_db.columns
@@ -223,6 +514,7 @@ def render_tech_support_fee_view():
                     st.markdown("<div style='height: 26px;'></div>", unsafe_allow_html=True)
                     if st.button("🗑️ 선택 월 삭제", key="btn_tsf_delete_ym", use_container_width=True):
                         if db_manager.delete_tech_support_fees_by_month(del_ym):
+                            _get_cached_tech_support_fees.clear()
                             st.toast(f"🗑️ {del_ym} 기술지원료 데이터를 삭제했습니다.", icon="✅")
                             st.rerun()
                         else:
@@ -345,244 +637,13 @@ def render_tech_support_fee_view():
             )
 
     # ----------------------------------------------------------
-    # 탭 2: 분기 · 반기 · 연 업적 요약 엑셀 보고서 생성 (작성자 / 팀 기준)
+    # 탭 2: 분기 · 반기 · 연 업적 요약 엑셀 보고서 생성 (작성자 / 팀 독립 분리)
     # ----------------------------------------------------------
     with tab_report:
         if df_db.empty:
             st.info("💡 DB에 적재된 기술지원료 데이터가 없습니다. 먼저 **[📥 월별 엑셀 업로드 & 저장]** 탭에서 월별 엑셀을 저장해 주세요.")
         else:
-            st.markdown("""
-            <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 5px solid #1f4e79; border-radius: 8px; padding: 11px 15px; margin-bottom: 14px; font-size: 13px; color: #0f172a; line-height: 1.55;">
-                <span style="font-weight: 800; color: #1f4e79;">📑 업적 요약 보고서</span>
-                DB에 누적된 <b>사이트 + 전담</b> 데이터를 바탕으로 <b>[업적요약] + [전체내역]</b> 수식 연동 엑셀을 생성합니다.
-                <b>연간</b> 선택 시 미집계 잔여 월은 실적 월평균 예상매출로 자동 반영되며, <b>분기·반기</b>는 확정 실적만 집계됩니다.
-                (연차·교육 등 내부업무는 다운로드 후 <code>[전체내역]</code> 하단 점선 영역에 추가 입력하면 즉시 자동 합산됩니다.)
-            </div>
-            """, unsafe_allow_html=True)
-
-            team_mappings = TeamService.get_team_mappings()
-            hourly_rates = db_manager.get_hourly_rates()
-
-            years_avail = sorted(
-                {int(str(ym)[:4]) for ym in existing_months if len(str(ym)) >= 4 and str(ym)[:4].isdigit()},
-                reverse=True,
-            )
-            r_c1, r_c2, r_c3 = st.columns([1.4, 2.6, 2.2])
-            with r_c1:
-                sel_year = st.selectbox("기준 연도", options=years_avail, key="tsf_rep_year")
-            with r_c2:
-                period_type = st.selectbox(
-                    "집계 기간 단위",
-                    options=["연간 (1~12월 · 잔여월 예상 포함)", "반기 (확정 실적)", "분기 (확정 실적)"],
-                    key="tsf_rep_period_type",
-                )
-            with r_c3:
-                if period_type.startswith("반기"):
-                    sub_period = st.selectbox(
-                        "반기 선택",
-                        options=["H1", "H2"],
-                        format_func=lambda k: "상반기 (1~6월)" if k == "H1" else "하반기 (7~12월)",
-                        key="tsf_rep_half",
-                    )
-                    period_key = sub_period
-                elif period_type.startswith("분기"):
-                    sub_period = st.selectbox(
-                        "분기 선택",
-                        options=["Q1", "Q2", "Q3", "Q4"],
-                        format_func=lambda k: {"Q1": "1분기 (1~3월)", "Q2": "2분기 (4~6월)", "Q3": "3분기 (7~9월)", "Q4": "4분기 (10~12월)"}[k],
-                        key="tsf_rep_quarter",
-                    )
-                    period_key = sub_period
-                else:
-                    st.text_input("세부 기간", value="전체 (1~12월)", disabled=True, key="tsf_rep_annual_lbl")
-                    period_key = "annual"
-
-            t_c1, t_c2, t_c3, t_c4 = st.columns([1.8, 3.2, 1.8, 2.2])
-            with t_c1:
-                target_mode = st.radio(
-                    "생성 기준",
-                    options=["👤 작성자 기준", "🏢 팀 기준"],
-                    horizontal=True,
-                    key="tsf_rep_target_mode",
-                )
-
-            year_df = df_db[df_db["billing_ym"].astype(str).str.startswith(f"{sel_year}-")].copy()
-            valid_authors = sorted(
-                a for a in year_df["author_name"].dropna().astype(str).str.strip().unique()
-                if a and a != "공통"
-            )
-
-            all_teams_cand = list(TeamService.get_all_teams())
-            for a_name in valid_authors:
-                sub_a = year_df[year_df["author_name"] == a_name]
-                raw_d = str(sub_a["author_dept"].iloc[0]) if not sub_a.empty else ""
-                rt = resolve_worker_team(a_name, raw_d, team_mappings)
-                if rt and rt != "미지정" and all(normalize_team_key(rt) != normalize_team_key(t) for t in all_teams_cand):
-                    all_teams_cand.append(rt)
-
-            sel_rep_authors: List[str] = []
-            sel_rep_team = ""
-            with t_c2:
-                if target_mode == "👤 작성자 기준":
-                    sel_rep_authors = st.multiselect(
-                        "작성자 선택 (1명: 엑셀 / 2명 이상: ZIP 일괄)",
-                        options=valid_authors,
-                        default=[valid_authors[0]] if valid_authors else [],
-                        key="tsf_rep_authors",
-                    )
-                else:
-                    sel_rep_team = st.selectbox(
-                        "소속 팀 선택 (팀 요약 + 팀원별 개별 시트 통합)",
-                        options=all_teams_cand,
-                        index=all_teams_cand.index("기술 1팀") if "기술 1팀" in all_teams_cand else 0,
-                        key="tsf_rep_team",
-                    )
-
-            with t_c3:
-                default_rate_val = 80000
-                if target_mode == "👤 작성자 기준" and len(sel_rep_authors) == 1:
-                    sub_one = year_df[year_df["author_name"] == sel_rep_authors[0]]
-                    jt_one = str(sub_one["job_title"].replace("", pd.NA).dropna().iloc[0]) if (not sub_one.empty and not sub_one["job_title"].replace("", pd.NA).dropna().empty) else ""
-                    default_rate_val = resolve_worker_hourly_rate(sub_one, job_title=jt_one, hourly_rates=hourly_rates)
-                rate_override = st.number_input(
-                    "기준 시간당 단가 (원)",
-                    min_value=0,
-                    step=5000,
-                    value=int(default_rate_val),
-                    disabled=(target_mode != "👤 작성자 기준" or len(sel_rep_authors) != 1),
-                    help="작성자 1명 선택 시 DB 최신 단가가 자동 반영되며 필요 시 직접 조정할 수 있습니다.",
-                    key="tsf_rep_rate_override",
-                )
-
-            with t_c4:
-                annual_b_target = st.number_input(
-                    "연 B등급 기준 (원 · 0=미입력)",
-                    min_value=0,
-                    step=10000000,
-                    value=0,
-                    help="0으로 두면 엑셀 E6 셀이 비워진 채 생성되며, 다운로드 후 E6 셀에 직접 입력하면 C등급/월 초과달성 기준이 자동 계산됩니다.",
-                    key="tsf_rep_b_target",
-                )
-
-            # 선택 기준 실시간 미리보기 & 다운로드 생성
-            if target_mode == "👤 작성자 기준":
-                if not sel_rep_authors:
-                    st.warning("작성자를 1명 이상 선택해 주세요.")
-                else:
-                    df_prev, m_list, max_m = _prepare_report_dataframe(
-                        df_db, sel_year, period_key, team_mappings=team_mappings,
-                        author_name=sel_rep_authors[0] if len(sel_rep_authors) == 1 else None,
-                    )
-                    if len(sel_rep_authors) > 1 and not df_prev.empty:
-                        df_prev = df_prev[df_prev["author_name"].isin(sel_rep_authors)]
-
-                    cat_series = (
-                        df_prev["fee_category"]
-                        if (not df_prev.empty and "fee_category" in df_prev.columns)
-                        else pd.Series("사이트", index=df_prev.index)
-                    )
-                    site_sum = int(df_prev[cat_series == "사이트"]["adj_total_amount"].sum()) if not df_prev.empty else 0
-                    jeondam_sum = int(df_prev[cat_series == "전담"]["adj_total_amount"].sum()) if not df_prev.empty else 0
-                    tot_sum = site_sum + jeondam_sum
-
-                    st.markdown(f"""
-                    <div class="tsf-kpi-row">
-                        <div class="tsf-kpi-card navy"><div class="tsf-kpi-label">대상 · 기간</div><div class="tsf-kpi-val" style="font-size:18px;">{sel_rep_authors[0] if len(sel_rep_authors)==1 else f'{len(sel_rep_authors)}명 선택'} · {sel_year} {PERIOD_LABELS.get(period_key)}</div><div class="tsf-kpi-sub">총 {len(df_prev):,}건</div></div>
-                        <div class="tsf-kpi-card teal"><div class="tsf-kpi-label">기본매출 (사이트)</div><div class="tsf-kpi-val">{site_sum:,}원</div><div class="tsf-kpi-sub">3번째 탭 사이트 합계2</div></div>
-                        <div class="tsf-kpi-card blue"><div class="tsf-kpi-label">기본매출 (전담)</div><div class="tsf-kpi-val">{jeondam_sum:,}원</div><div class="tsf-kpi-sub">4번째 탭 전담 지원료</div></div>
-                        <div class="tsf-kpi-card amber"><div class="tsf-kpi-label">확정 기본매출 합계</div><div class="tsf-kpi-val">{tot_sum:,}원</div><div class="tsf-kpi-sub">{'미집계 월 예상매출 자동 포함' if period_key == 'annual' and max_m < 12 else '확정 실적 기준'}</div></div>
-                    </div>
-                    """, unsafe_allow_html=True)
-
-                    b_target_arg = int(annual_b_target) if int(annual_b_target) > 0 else None
-                    p_label = PERIOD_LABELS.get(period_key, period_key)
-                    if len(sel_rep_authors) == 1:
-                        target_a = sel_rep_authors[0]
-                        rep_bytes = generate_author_achievement_excel(
-                            df_all=df_db,
-                            author_name=target_a,
-                            year=sel_year,
-                            period_key=period_key,
-                            team_mappings=team_mappings,
-                            hourly_rates=hourly_rates,
-                            hourly_rate_override=int(rate_override) if int(rate_override) > 0 else None,
-                            annual_b_target=b_target_arg,
-                        )
-                        st.download_button(
-                            label=f"📥 {target_a} {sel_year}년 {p_label} 업적 요약 엑셀 다운로드",
-                            data=rep_bytes,
-                            file_name=f"업적요약_{sel_year}년_{p_label}_{target_a}.xlsx",
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            type="primary",
-                            use_container_width=True,
-                            key="btn_tsf_rep_dl_author",
-                        )
-                    else:
-                        zip_bytes = generate_authors_zip_bundle(
-                            df_all=df_db,
-                            author_names=sel_rep_authors,
-                            year=sel_year,
-                            period_key=period_key,
-                            team_mappings=team_mappings,
-                            hourly_rates=hourly_rates,
-                            annual_b_target=b_target_arg,
-                        )
-                        st.download_button(
-                            label=f"📦 {len(sel_rep_authors)}명 개인별 업적 요약 ZIP 일괄 다운로드",
-                            data=zip_bytes,
-                            file_name=f"업적요약_{sel_year}년_{p_label}_{len(sel_rep_authors)}명.zip",
-                            mime="application/zip",
-                            type="primary",
-                            use_container_width=True,
-                            key="btn_tsf_rep_dl_zip",
-                        )
-            else:
-                df_prev, m_list, max_m = _prepare_report_dataframe(
-                    df_db, sel_year, period_key, team_mappings=team_mappings, team_name=sel_rep_team,
-                )
-                if df_prev.empty:
-                    st.warning(f"'{sel_rep_team}'의 {sel_year}년 {PERIOD_LABELS.get(period_key)} 기간 내 적재 데이터가 없습니다.")
-                else:
-                    cat_series_t = (
-                        df_prev["fee_category"]
-                        if "fee_category" in df_prev.columns
-                        else pd.Series("사이트", index=df_prev.index)
-                    )
-                    site_sum = int(df_prev[cat_series_t == "사이트"]["adj_total_amount"].sum())
-                    jeondam_sum = int(df_prev[cat_series_t == "전담"]["adj_total_amount"].sum())
-                    tot_sum = site_sum + jeondam_sum
-                    member_cnt = df_prev["author_name"].nunique()
-
-                    st.markdown(f"""
-                    <div class="tsf-kpi-row">
-                        <div class="tsf-kpi-card navy"><div class="tsf-kpi-label">대상 팀 · 인원</div><div class="tsf-kpi-val" style="font-size:18px;">{sel_rep_team} ({member_cnt}명)</div><div class="tsf-kpi-sub">{sel_year} {PERIOD_LABELS.get(period_key)} · 총 {len(df_prev):,}건</div></div>
-                        <div class="tsf-kpi-card teal"><div class="tsf-kpi-label">팀 기본매출 (사이트)</div><div class="tsf-kpi-val">{site_sum:,}원</div><div class="tsf-kpi-sub">3번째 탭 사이트 합계2</div></div>
-                        <div class="tsf-kpi-card blue"><div class="tsf-kpi-label">팀 기본매출 (전담)</div><div class="tsf-kpi-val">{jeondam_sum:,}원</div><div class="tsf-kpi-sub">4번째 탭 전담 지원료</div></div>
-                        <div class="tsf-kpi-card amber"><div class="tsf-kpi-label">팀 확정 기본매출 합계</div><div class="tsf-kpi-val">{tot_sum:,}원</div><div class="tsf-kpi-sub">[팀_업적요약] + 팀원 {member_cnt}개 개별 시트 포함</div></div>
-                    </div>
-                    """, unsafe_allow_html=True)
-
-                    b_target_arg = int(annual_b_target) if int(annual_b_target) > 0 else None
-                    p_label = PERIOD_LABELS.get(period_key, period_key)
-                    team_bytes = generate_team_achievement_excel(
-                        df_all=df_db,
-                        team_name=sel_rep_team,
-                        year=sel_year,
-                        period_key=period_key,
-                        team_mappings=team_mappings,
-                        hourly_rates=hourly_rates,
-                        annual_b_target=b_target_arg,
-                    )
-                    clean_team = re.sub(r'[\\/:*?"<>|\s]+', "", sel_rep_team)
-                    st.download_button(
-                        label=f"📥 {sel_rep_team} {sel_year}년 {p_label} 팀+팀원 통합 업적 요약 엑셀 다운로드",
-                        data=team_bytes,
-                        file_name=f"팀업적요약_{sel_year}년_{p_label}_{clean_team}.xlsx",
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        type="primary",
-                        use_container_width=True,
-                        key="btn_tsf_rep_dl_team",
-                    )
+            _render_report_generator_fragment(df_db, existing_months)
 
     # ----------------------------------------------------------
     # 탭 3: 월별 엑셀 파일 다중 업로드 · 검산 · Supabase DB 저장
@@ -818,6 +879,7 @@ def render_tech_support_fee_view():
 
                     if all_sb_ok or (any_local_ok and total_saved_rows > 0):
                         st.session_state["tsf_uploader_nonce"] = uploader_nonce + 1
+                        _get_cached_tech_support_fees.clear()
 
                     st.session_state["tsf_last_upload_report"] = {
                         "all_supabase_synced": all_sb_ok,
