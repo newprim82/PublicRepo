@@ -2,8 +2,11 @@ import os
 import sys
 import time
 import base64
+import hashlib
 import json
 import sqlite3
+import threading
+from contextlib import contextmanager
 from typing import Optional, Tuple, Dict, Any
 from pathlib import Path
 
@@ -29,9 +32,10 @@ class CostVaultService:
     3. 세션 종료 또는 잠금 클릭 시 메모리에서 키가 영구 증발하여 서버/DB가 털려도 복호화가 불가능합니다.
     """
 
-    _fallback_cipher: Optional[Fernet] = None  # 비 Streamlit 환경(단위 테스트 등)용 메모리 캐시
+    _fallback_tls = threading.local()  # 비 Streamlit 환경(백그라운드 데몬/테스트 등) 스레드별 격리 캐시
     _failed_attempts: int = 0
     _lockout_until: float = 0.0
+    _last_auto_unlock_failed_fp: Optional[str] = None
     _meta_cache: Optional[Dict[str, str]] = None
     _meta_cache_time: float = 0.0
     META_CACHE_TTL: float = 60.0
@@ -174,15 +178,15 @@ class CostVaultService:
 
     @classmethod
     def _get_cipher(cls) -> Optional[Fernet]:
-        """현재 세션 RAM에 상주하는 Fernet 암호화 객체 반환 (세션 간 완벽 격리)"""
+        """현재 세션/스레드 RAM에 상주하는 Fernet 암호화 객체 반환 (세션·스레드 간 격리)"""
         if cls._is_streamlit_context():
             import streamlit as st
             return st.session_state.get("_cost_vault_cipher", None)
-        return cls._fallback_cipher
+        return getattr(cls._fallback_tls, "cipher", None)
 
     @classmethod
     def _set_cipher(cls, cipher: Optional[Fernet]):
-        """세션 RAM에 Fernet 암호화 객체 보관 또는 소멸 (세션 간 완벽 격리)"""
+        """세션/스레드 RAM에 Fernet 암호화 객체 보관 또는 소멸 (세션·스레드 간 격리)"""
         if cls._is_streamlit_context():
             import streamlit as st
             if cipher is not None:
@@ -192,7 +196,7 @@ class CostVaultService:
                 st.session_state.pop("_cost_vault_cipher", None)
                 st.session_state["_cost_vault_unlocked"] = False
         else:
-            cls._fallback_cipher = cipher
+            cls._fallback_tls.cipher = cipher
 
     @classmethod
     def _get_lockout_state(cls) -> Tuple[int, float]:
@@ -219,6 +223,86 @@ class CostVaultService:
     def is_unlocked(cls) -> bool:
         """현재 금고가 열려있는(RAM에 복호화 키가 존재하는) 상태인지 여부"""
         return cls._get_cipher() is not None
+
+    @classmethod
+    def get_auto_unlock_password(cls) -> str:
+        """
+        무인 정기 메일 발송용 마스터 비밀번호 조회 (st.secrets -> OS 환경변수 순).
+        비밀번호 값은 절대 로그나 예외 메시지에 남기지 않습니다.
+        """
+        try:
+            import streamlit as st
+            if hasattr(st, "secrets") and "COST_VAULT_MASTER_PASSWORD" in st.secrets:
+                val = str(st.secrets["COST_VAULT_MASTER_PASSWORD"]).strip()
+                if val:
+                    return val
+        except Exception:
+            pass
+        return os.getenv("COST_VAULT_MASTER_PASSWORD", "").strip()
+
+    @classmethod
+    def _verify_and_build_cipher(cls, clean_pw: str) -> Tuple[Optional[Fernet], str]:
+        """금고 메타데이터와 비밀번호를 대조하여 유효 시 Fernet 객체를 반환 (세션 잠금 상태와 독립)."""
+        meta = cls.get_vault_meta()
+        if not meta or not meta.get("salt_hex") or not meta.get("verifier_cipher"):
+            return None, "UNINITIALIZED"
+        try:
+            salt = bytes.fromhex(meta["salt_hex"])
+            key = cls.derive_key(clean_pw, salt)
+            cipher = Fernet(key)
+            verifier_token = meta["verifier_cipher"]
+            if verifier_token.startswith("ENC:"):
+                verifier_token = verifier_token[4:]
+            decrypted = cipher.decrypt(verifier_token.encode()).decode()
+            if decrypted == VERIFIER_PLAINTEXT:
+                return cipher, "OK"
+            return None, "INVALID"
+        except InvalidToken:
+            return None, "INVALID"
+        except Exception:
+            return None, "ERROR"
+
+    @classmethod
+    @contextmanager
+    def auto_unlock_scope(cls):
+        """
+        정기 리포트 생성 동안만 환경변수/Secrets 기반으로 금고를 선행 해제하고,
+        종료 시 이번 스코프에서 연 경우에만 즉시 재잠금(키 소멸)하는 컨텍스트 매니저.
+        (대화형 로그인 세션의 오류 잠금 상태와 독립적으로 동작)
+        """
+        if not cls.is_vault_initialized() or cls.is_unlocked():
+            yield False
+            return
+
+        pw = cls.get_auto_unlock_password()
+        if not pw:
+            yield False
+            return
+
+        pw_fp = hashlib.sha256(pw.encode("utf-8")).hexdigest()
+        if cls._last_auto_unlock_failed_fp == pw_fp:
+            yield False
+            return
+
+        cipher, status = cls._verify_and_build_cipher(pw)
+        if cipher is None:
+            if status == "INVALID":
+                cls._last_auto_unlock_failed_fp = pw_fp
+                print("[CostVault] COST_VAULT_MASTER_PASSWORD 검증에 실패하여 금고를 해제하지 못했습니다.")
+            yield False
+            return
+
+        cls._last_auto_unlock_failed_fp = None
+        cls._set_cipher(cipher)
+        try:
+            from ..database.supabase_client import db_manager
+            db_manager.clear_cost_cache()
+        except Exception:
+            pass
+        try:
+            yield True
+        finally:
+            cls.lock()
 
     @classmethod
     def lock(cls):
@@ -367,45 +451,27 @@ class CostVaultService:
         if not clean_pw:
             return False, "비밀번호를 입력해 주세요."
 
-        meta = cls.get_vault_meta()
-        if not meta or not meta.get("salt_hex") or not meta.get("verifier_cipher"):
+        cipher, status = cls._verify_and_build_cipher(clean_pw)
+        if status == "UNINITIALIZED":
             return False, "금고가 아직 초기화되지 않았습니다. 신규 비밀번호를 설정해 주세요."
-
-        try:
-            salt = bytes.fromhex(meta["salt_hex"])
-            key = cls.derive_key(clean_pw, salt)
-            cipher = Fernet(key)
-
-            # 검증 토큰 복호화 시도
-            verifier_token = meta["verifier_cipher"]
-            if verifier_token.startswith("ENC:"):
-                verifier_token = verifier_token[4:]
-
-            decrypted = cipher.decrypt(verifier_token.encode()).decode()
-            if decrypted == VERIFIER_PLAINTEXT:
-                cls._set_lockout_state(0, 0.0)
-                cls._set_cipher(cipher)
-                try:
-                    db_manager.clear_cost_cache()
-                except Exception:
-                    pass
-                return True, "비용 보안 금고가 정상적으로 잠금 해제되었습니다."
-            else:
-                failed_attempts += 1
-                if failed_attempts >= MAX_VAULT_ATTEMPTS:
-                    cls._set_lockout_state(failed_attempts, time.time() + VAULT_LOCKOUT_SECONDS)
-                    return False, f"비밀번호가 {MAX_VAULT_ATTEMPTS}회 연속 불일치하여 3분간 잠금 처리되었습니다."
-                cls._set_lockout_state(failed_attempts, lockout_until)
-                return False, f"비밀번호가 일치하지 않습니다. (실패 {failed_attempts}/{MAX_VAULT_ATTEMPTS})"
-        except InvalidToken:
+        if cipher is not None and status == "OK":
+            cls._set_lockout_state(0, 0.0)
+            cls._set_cipher(cipher)
+            cls._last_auto_unlock_failed_fp = None
+            try:
+                from ..database.supabase_client import db_manager
+                db_manager.clear_cost_cache()
+            except Exception:
+                pass
+            return True, "비용 보안 금고가 정상적으로 잠금 해제되었습니다."
+        if status == "INVALID":
             failed_attempts += 1
             if failed_attempts >= MAX_VAULT_ATTEMPTS:
                 cls._set_lockout_state(failed_attempts, time.time() + VAULT_LOCKOUT_SECONDS)
                 return False, f"비밀번호가 {MAX_VAULT_ATTEMPTS}회 연속 불일치하여 3분간 잠금 처리되었습니다."
             cls._set_lockout_state(failed_attempts, lockout_until)
             return False, f"비밀번호가 일치하지 않습니다. (실패 {failed_attempts}/{MAX_VAULT_ATTEMPTS})"
-        except Exception as e:
-            return False, f"인증 처리 중 오류 발생: {e}"
+        return False, "인증 처리 중 오류가 발생했습니다."
 
     # -------------------------------------------------------------
     # 3. 데이터 암호화 / 복호화 헬퍼

@@ -357,6 +357,127 @@ class TestEmailAutoSchedule(unittest.TestCase):
             kac.check_and_run_scheduled_emails()
             mock_send.assert_called_once()
 
+    def test_weekly_report_auto_unlocks_before_sync_and_relocks_after(self):
+        """COST_VAULT_MASTER_PASSWORD 설정 시 combine_all_work_logs 이전에 금고를 풀고 완료 후 즉시 재잠금"""
+        from cryptography.fernet import Fernet
+        import os
+        from src.services.cost_vault_service import CostVaultService, VERIFIER_PLAINTEXT
+
+        CostVaultService.lock()
+        CostVaultService.clear_meta_cache()
+        CostVaultService._last_auto_unlock_failed_fp = None
+
+        master_pw = "vault_auto_test_pw!"
+        salt = b"0123456789abcdef"
+        key = CostVaultService.derive_key(master_pw, salt)
+        cipher = Fernet(key)
+        meta = {
+            "salt_hex": salt.hex(),
+            "verifier_cipher": f"ENC:{cipher.encrypt(VERIFIER_PLAINTEXT.encode()).decode()}",
+        }
+
+        raw_df = pd.DataFrame([
+            {
+                "msg_hash": "H_AUTO_VAULT",
+                "log_type": "작업",
+                "worker_name": "김형일",
+                "worker_title": "수석",
+                "worker_team": "기술 1팀",
+                "client_name": "IM뱅크",
+                "task_description": "점검 작업",
+                "start_time": "2026-12-01 09:00",
+                "end_time": "2026-12-01 11:00",
+                "actual_minutes": 120,
+                "estimated_minutes": 120,
+                "actual_hours": 2.0,
+                "estimated_hours": 2.0,
+                "total_hours": 2.0,
+                "status": "COMPLETED",
+                "is_night_work": False,
+                "is_weekend_work": False,
+            }
+        ])
+
+        unlock_state_during_combine = []
+
+        def fake_combine(df_in):
+            # combine_all_work_logs 진입 시점에는 이미 금고가 열려 있어야 함
+            unlock_state_during_combine.append(CostVaultService.is_unlocked())
+            out = df_in.copy()
+            # 금고 해제 시 보정 시간 5.0h가 반영되었다고 가정
+            if CostVaultService.is_unlocked():
+                out["actual_hours"] = 5.0
+                out["actual_minutes"] = 300
+                out["is_time_adjusted"] = True
+            return out
+
+        with patch.object(CostVaultService, "get_vault_meta", return_value=meta), \
+             patch.dict(os.environ, {"COST_VAULT_MASTER_PASSWORD": master_pw}, clear=False), \
+             patch.object(db_manager, "fetch_all_work_logs", return_value=raw_df), \
+             patch("src.services.schedule_sync_service.ScheduleSyncService.combine_all_work_logs", side_effect=fake_combine), \
+             patch.object(db_manager, "get_hourly_rates", return_value={"수석": 80000}), \
+             patch("src.services.team_service.TeamService.get_team_mappings", return_value={"김형일": "기술 1팀"}), \
+             patch("src.services.team_service.TeamService.get_all_teams", return_value=["기술 1팀"]):
+            res = EmailReportService.generate_weekly_report(
+                selected_team="기술 1팀",
+                include_cost_estimation=True,
+                return_cost_excel=True,
+                dispatch_type="AUTO_WEEKLY",
+            )
+
+        self.assertEqual(unlock_state_during_combine, [True])
+        _, html_body, _, cost_excel_bytes = res
+        self.assertIn("400,000", html_body)  # 5.0h * 80,000원 = 400,000원 정상 복호화 반영
+        self.assertNotIn("비용산정 보안 금고가 잠겨 있어", html_body)
+        self.assertTrue(bool(cost_excel_bytes))
+        # 발송 생성 완료 직후에는 메모리 내 키가 즉시 소멸(재잠금)되어야 함
+        self.assertFalse(CostVaultService.is_unlocked())
+
+    def test_auto_unlock_scope_masks_when_missing_secret_and_guards_bad_password(self):
+        """시크릿 미설정 시 잠금 유지 및 잘못된 env 비밀번호 반복 재시도 차단 검증"""
+        from cryptography.fernet import Fernet
+        import os
+        from src.services.cost_vault_service import CostVaultService, VERIFIER_PLAINTEXT
+
+        CostVaultService.lock()
+        CostVaultService.clear_meta_cache()
+        CostVaultService._last_auto_unlock_failed_fp = None
+        CostVaultService._set_lockout_state(0, 0.0)
+
+        salt = b"0123456789abcdef"
+        cipher = Fernet(CostVaultService.derive_key("real_secret_pw", salt))
+        meta = {
+            "salt_hex": salt.hex(),
+            "verifier_cipher": f"ENC:{cipher.encrypt(VERIFIER_PLAINTEXT.encode()).decode()}",
+        }
+
+        with patch.object(CostVaultService, "get_vault_meta", return_value=meta):
+            with patch.dict(os.environ, {"COST_VAULT_MASTER_PASSWORD": ""}, clear=False):
+                with CostVaultService.auto_unlock_scope() as opened:
+                    self.assertFalse(opened)
+                    self.assertFalse(CostVaultService.is_unlocked())
+
+            with patch.dict(os.environ, {"COST_VAULT_MASTER_PASSWORD": "wrong_pw"}, clear=False), \
+                 patch.object(CostVaultService, "_verify_and_build_cipher", wraps=CostVaultService._verify_and_build_cipher) as spy_verify:
+                with CostVaultService.auto_unlock_scope() as o1:
+                    self.assertFalse(o1)
+                with CostVaultService.auto_unlock_scope() as o2:
+                    self.assertFalse(o2)
+                # 동일 잘못된 비번으로는 1회만 시도하고 두 번째는 가드로 스킵
+                self.assertEqual(spy_verify.call_count, 1)
+
+            # 대화형 세션이 3분 잠금 중이더라도 올바른 env 비번은 영향을 받지 않아야 함
+            CostVaultService._last_auto_unlock_failed_fp = None
+            CostVaultService._set_lockout_state(5, 9999999999.0)
+            with patch.dict(os.environ, {"COST_VAULT_MASTER_PASSWORD": "real_secret_pw"}, clear=False):
+                with CostVaultService.auto_unlock_scope() as opened:
+                    self.assertTrue(opened)
+                    self.assertTrue(CostVaultService.is_unlocked())
+                self.assertFalse(CostVaultService.is_unlocked())
+
+        CostVaultService._last_auto_unlock_failed_fp = None
+        CostVaultService._set_lockout_state(0, 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

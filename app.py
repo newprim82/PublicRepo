@@ -1,4 +1,4 @@
-# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 15:30 (Performance optimizations: lazy view imports, vault meta TTL cache, vectorized sync/tagging)
+# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 15:52 (Pre-sync vault auto_unlock_scope + relock & security hardening for weekly reports)
 import os
 import sys
 from pathlib import Path

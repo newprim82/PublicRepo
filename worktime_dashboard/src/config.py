@@ -6,8 +6,9 @@ from dotenv import load_dotenv
 # 프로젝트 루트 경로
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# .env 파일 로드
+# .env 파일 로드 (worktime_dashboard/.env 우선, 루트 .env 보조 병합)
 load_dotenv(BASE_DIR / ".env")
+load_dotenv(BASE_DIR.parent / ".env", override=False)
 
 # 프로젝트 공용 Supabase 클라우드 기본 접속 정보 (어떤 PC에서든 .env 없이도 즉시 자동 동기화)
 DEFAULT_SUPABASE_URL = "https://dzjvpagehccyluqrjyiq.supabase.co"

@@ -2,6 +2,7 @@ import os
 import io
 import re
 import html
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import pandas as pd
 from typing import Dict, Any, Tuple, Optional, List
@@ -38,6 +39,47 @@ class EmailReportService:
         """
         def is_same_team(t1, t2):
             return str(t1).replace(" ", "").strip() == str(t2).replace(" ", "").strip()
+
+        vault_stack = ExitStack()
+        try:
+            if include_cost_estimation:
+                from .cost_vault_service import CostVaultService
+                vault_stack.enter_context(CostVaultService.auto_unlock_scope())
+
+            return EmailReportService._generate_weekly_report_body(
+                is_same_team=is_same_team,
+                target_week_label=target_week_label,
+                selected_team=selected_team,
+                df_active_override=df_active_override,
+                prev_df_override=prev_df_override,
+                ai_briefing_override=ai_briefing_override,
+                current_period_label_override=current_period_label_override,
+                available_weeks_override=available_weeks_override,
+                df_scope_override=df_scope_override,
+                team_mappings_override=team_mappings_override,
+                include_cost_estimation=include_cost_estimation,
+                return_cost_excel=return_cost_excel,
+                **kwargs
+            )
+        finally:
+            vault_stack.close()
+
+    @staticmethod
+    def _generate_weekly_report_body(
+        is_same_team,
+        target_week_label: Optional[str] = None,
+        selected_team: str = "전체",
+        df_active_override: Optional[pd.DataFrame] = None,
+        prev_df_override: Optional[pd.DataFrame] = None,
+        ai_briefing_override: Optional[Dict[str, Any]] = None,
+        current_period_label_override: Optional[str] = None,
+        available_weeks_override: Optional[List[str]] = None,
+        df_scope_override: Optional[pd.DataFrame] = None,
+        team_mappings_override: Optional[dict] = None,
+        include_cost_estimation: bool = False,
+        return_cost_excel: bool = False,
+        **kwargs
+    ) -> Any:
 
         # 팀 매핑 준비
         team_mappings = team_mappings_override if team_mappings_override is not None else TeamService.get_team_mappings()
@@ -657,9 +699,6 @@ class EmailReportService:
             try:
                 from .cost_vault_service import CostVaultService
                 if CostVaultService.is_vault_initialized() and not CostVaultService.is_unlocked():
-                    if os.getenv("COST_VAULT_MASTER_PASSWORD", "").strip():
-                        CostVaultService.unlock(os.getenv("COST_VAULT_MASTER_PASSWORD", "").strip())
-                if CostVaultService.is_vault_initialized() and not CostVaultService.is_unlocked():
                     cost_dashboard_html = """
                     <div style="margin-top: 24px; padding: 18px 20px; background-color: #fef2f2; border: 1.5px dashed #f87171; border-radius: 8px;">
                         <div style="font-size: 14px; font-weight: bold; color: #991b1b; margin-bottom: 6px;">
@@ -842,9 +881,9 @@ class EmailReportService:
                 """
             except RuntimeError as r_err:
                 if str(r_err) != "VAULT_LOCKED_MASKED":
-                    cost_dashboard_html = f"<!-- 비용산정 섹션 렌더링 오류: {r_err} -->"
-            except Exception as cost_e:
-                cost_dashboard_html = f"<!-- 비용산정 섹션 렌더링 오류: {cost_e} -->"
+                    cost_dashboard_html = "<!-- 비용산정 섹션 렌더링 오류 -->"
+            except Exception:
+                cost_dashboard_html = "<!-- 비용산정 섹션 렌더링 오류 -->"
 
         subject_prefix = "🔍 [WorkLens 업무 실적 및 예상 비용산정 Summary]" if include_cost_estimation else "🔍 [WorkLens 업무 실적 Summary]"
         subject = f"{subject_prefix} {current_period_label}"

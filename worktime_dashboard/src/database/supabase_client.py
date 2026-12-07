@@ -1,5 +1,6 @@
 import sqlite3
 import json
+import threading
 import time
 from pathlib import Path
 from typing import List, Dict, Any, Optional
@@ -37,6 +38,7 @@ class DatabaseManager:
         self.supabase: Optional[Client] = None
         self.use_supabase = False
         self._outlook_cache: Dict[ Any, Any ] = {}
+        self._cost_cache_lock = threading.RLock()
         self._rates_cache: Optional[tuple] = None
         self._adjusted_cache: Optional[tuple] = None
         self._init_connection()
@@ -48,8 +50,9 @@ class DatabaseManager:
 
     def clear_cost_cache(self):
         """직급별 단가 및 보정 레코드 인메모리 캐시 즉시 초기화"""
-        self._rates_cache = None
-        self._adjusted_cache = None
+        with self._cost_cache_lock:
+            self._rates_cache = None
+            self._adjusted_cache = None
 
     def _init_connection(self):
         """Supabase 클라우드 연결 초기화"""
@@ -1051,10 +1054,11 @@ class DatabaseManager:
         is_unlocked = CostVaultService.is_unlocked()
         now_ts = time.time()
 
-        if self._rates_cache is not None:
-            c_ts, c_init, c_unlock, c_data = self._rates_cache
-            if (now_ts - c_ts) < self.COST_CACHE_TTL and c_init == is_vault_init and c_unlock == is_unlocked:
-                return dict(c_data)
+        with self._cost_cache_lock:
+            if self._rates_cache is not None:
+                c_ts, c_init, c_unlock, c_data = self._rates_cache
+                if (now_ts - c_ts) < self.COST_CACHE_TTL and c_init == is_vault_init and c_unlock == is_unlocked:
+                    return dict(c_data)
 
         # 1. Supabase 시도
         if self.use_supabase and self.supabase:
@@ -1223,10 +1227,11 @@ class DatabaseManager:
         is_unlocked = CostVaultService.is_unlocked()
         now_ts = time.time()
 
-        if self._adjusted_cache is not None:
-            c_ts, c_init, c_unlock, c_data = self._adjusted_cache
-            if (now_ts - c_ts) < self.COST_CACHE_TTL and c_init == is_vault_init and c_unlock == is_unlocked:
-                return {k: dict(v) for k, v in c_data.items()}
+        with self._cost_cache_lock:
+            if self._adjusted_cache is not None:
+                c_ts, c_init, c_unlock, c_data = self._adjusted_cache
+                if (now_ts - c_ts) < self.COST_CACHE_TTL and c_init == is_vault_init and c_unlock == is_unlocked:
+                    return {k: dict(v) for k, v in c_data.items()}
 
         rec_map = {}
         # 1. Supabase 시도 (1,000건 이상 전수 페이지네이션)
@@ -1253,7 +1258,7 @@ class DatabaseManager:
                         if not h_key:
                             continue
 
-                        # 암호화된 페이로드 확인
+                        # 암호화된 페이로드 확인 (실패/잠금 시 절대 평문 분기로 누수되지 않도록 continue 보장)
                         if raw_note.startswith("ENC_ADJ:"):
                             if is_unlocked:
                                 try:
@@ -1265,12 +1270,9 @@ class DatabaseManager:
                                             "original_hours": float(payload.get("original_hours", 0.0)),
                                             "note": str(payload.get("note", ""))
                                         }
-                                        continue
                                 except Exception:
                                     pass
-                            elif is_vault_init:
-                                # 금고 잠금 상태에서는 원본 작업 공수가 0.0h로 덮어써지지 않도록 보정 오버라이드 제외
-                                continue
+                            continue
 
                         # 기존 평문 데이터
                         if not is_vault_init or is_unlocked:
@@ -1280,7 +1282,8 @@ class DatabaseManager:
                                 "note": raw_note
                             }
                     if rec_map:
-                        self._adjusted_cache = (now_ts, is_vault_init, is_unlocked, {k: dict(v) for k, v in rec_map.items()})
+                        with self._cost_cache_lock:
+                            self._adjusted_cache = (now_ts, is_vault_init, is_unlocked, {k: dict(v) for k, v in rec_map.items()})
                         return rec_map
             except Exception:
                 pass
@@ -1306,11 +1309,9 @@ class DatabaseManager:
                                     "original_hours": float(payload.get("original_hours", 0.0)),
                                     "note": str(payload.get("note", ""))
                                 }
-                                continue
                         except Exception:
                             pass
-                    elif is_vault_init:
-                        continue
+                    continue
 
                 # 기존 평문 레코드
                 if not is_vault_init or is_unlocked:
@@ -1323,7 +1324,8 @@ class DatabaseManager:
         except Exception as e:
             print(f"[DB 오류] 보정 레코드 로컬 조회 실패: {e}")
 
-        self._adjusted_cache = (now_ts, is_vault_init, is_unlocked, {k: dict(v) for k, v in rec_map.items()})
+        with self._cost_cache_lock:
+            self._adjusted_cache = (now_ts, is_vault_init, is_unlocked, {k: dict(v) for k, v in rec_map.items()})
         return rec_map
 
     def save_adjusted_work_log(
