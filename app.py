@@ -1,4 +1,4 @@
-# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 17:55 (Move internal work details to bottom monthly breakdown by date)
+# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 17:56 (Rename summary table column to 비고)
 import os
 import sys
 from pathlib import Path

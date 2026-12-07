@@ -492,7 +492,7 @@ def _write_summary_sheet_xw(
 
     # 월별 상세 요약표
     _style_section_bar(tbl_header_banner_row, f"■ [월별 상세 요약표 ({period_span_txt}, {ds} 시트 자동 연동)]")
-    tbl_cols = ["구분(월)", "기본매출(사이트)", "기본매출(전담)", "기본매출 소계", "내부업무(H)", "내부업무 환산액", "합산 업적", "초과달성", "내부업무 주요 내역"]
+    tbl_cols = ["구분(월)", "기본매출(사이트)", "기본매출(전담)", "기본매출 소계", "내부업무(H)", "내부업무 환산액", "합산 업적", "초과달성", "비고"]
     for idx_c, h_txt in enumerate(tbl_cols, start=2):
         ws.write(tbl_hdr_row - 1, idx_c - 1, h_txt, fmt["tbl_hdr"])
     ws.set_row(tbl_hdr_row - 1, 24)
