@@ -135,3 +135,45 @@ CREATE POLICY "Allow all access to worktime_outlook_schedules"
 ON public.worktime_outlook_schedules FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
 
+-- 6. 기술지원료 사이트별 월간 정산 내역 테이블 (worktime_tech_support_fees)
+CREATE TABLE IF NOT EXISTS public.worktime_tech_support_fees (
+    id BIGSERIAL PRIMARY KEY,
+    billing_ym VARCHAR(7) NOT NULL,                      -- 정산 귀속연월 (예: '2026-01')
+    row_seq INTEGER NOT NULL,                            -- 해당 월 엑셀 시트 내 상세행 순번 (1..N)
+    site_name TEXT NOT NULL,                             -- 사이트명
+    sales_dept VARCHAR(100) DEFAULT '',                  -- 사업본부 구분
+    sales_rep VARCHAR(100) DEFAULT '',                   -- 영업 담당자
+    author_dept VARCHAR(100) DEFAULT '',                 -- 작성 부서명
+    author_name VARCHAR(100) DEFAULT '',                 -- 작성자명
+    job_title VARCHAR(50) DEFAULT '',                    -- 직급
+    grade VARCHAR(50) DEFAULT '',                        -- 등급
+    unit_price BIGINT DEFAULT 0,                         -- 단가
+    support_type VARCHAR(150) DEFAULT '',                -- 지원유형
+    task_name TEXT DEFAULT '',                           -- 작업명
+    work_date DATE NOT NULL,                             -- 작업일 (YYYY-MM-DD)
+    work_weekday VARCHAR(10) NOT NULL,                   -- 요일 ('월'~'일')
+    support_hours NUMERIC(10, 2) DEFAULT 0,              -- 원본 지원공수
+    task_count INTEGER DEFAULT 0,                        -- 원본 작업 건
+    total_amount BIGINT DEFAULT 0,                       -- 원본 합계
+    adj_support_hours NUMERIC(10, 2) DEFAULT 0,          -- 금액조정 기술지원료 > 지원공수
+    adj_task_count INTEGER DEFAULT 0,                    -- 금액조정 기술지원료 > 작업 건
+    adj_total_amount BIGINT DEFAULT 0,                   -- 금액조정 기술지원료 > 합계2
+    note TEXT DEFAULT '',                                -- 금액조정 기술지원료 > 비고
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE (billing_ym, row_seq)
+);
+
+-- 검색 및 월별/누적 분석 최적화 인덱스
+CREATE INDEX IF NOT EXISTS idx_wt_tsf_billing_ym ON public.worktime_tech_support_fees (billing_ym DESC);
+CREATE INDEX IF NOT EXISTS idx_wt_tsf_work_date ON public.worktime_tech_support_fees (work_date DESC);
+CREATE INDEX IF NOT EXISTS idx_wt_tsf_site_name ON public.worktime_tech_support_fees (site_name);
+CREATE INDEX IF NOT EXISTS idx_wt_tsf_author ON public.worktime_tech_support_fees (author_dept, author_name);
+
+-- RLS 활성화 및 권한 정책 (익명/로그인 모두 읽기/쓰기 허용)
+ALTER TABLE public.worktime_tech_support_fees ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Allow all access to worktime_tech_support_fees" ON public.worktime_tech_support_fees;
+CREATE POLICY "Allow all access to worktime_tech_support_fees"
+ON public.worktime_tech_support_fees FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+
+

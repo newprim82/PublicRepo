@@ -324,6 +324,7 @@ NON_DATA_PAGES = {
     "📑 팀 전월 엑셀 원장 정기 발송",
     "👥 시스템 관리자 계정 관리",
     "⚙️ 팀원 소속 및 직급 관리 (팀 생성/배정)",
+    "🧾 기술지원료",
 }
 
 @st.cache_data(show_spinner=False)
@@ -479,7 +480,8 @@ def render_main_content_frame(
         "🏢 고객사별 청구 금액",
         "✏️ 업무 시간 직접 수정 장표",
         "🕒 시간 수정 감사 이력",
-        "⚙️ 직급별 시간당 단가 설정"
+        "⚙️ 직급별 시간당 단가 설정",
+        "🧾 기술지원료"
     ]
     if curr_page in admin_only_pages and not AuthManager.is_authenticated():
         st.warning("🔒 관리자 로그인이 필요한 메뉴입니다. 아래에서 먼저 로그인해주세요.")
@@ -574,6 +576,9 @@ def render_main_content_frame(
     elif curr_page == "📑 팀 전월 엑셀 원장 정기 발송":
         from src.dashboard.views.monthly_worklog_dispatch_view import render_monthly_worklog_dispatch_view
         render_monthly_worklog_dispatch_view()
+    elif curr_page == "🧾 기술지원료":
+        from src.dashboard.views.tech_support_fee_view import render_tech_support_fee_view
+        render_tech_support_fee_view()
     elif curr_page in [
         "💰 비용산정",
         "💰 예상 비용산정",
@@ -849,6 +854,7 @@ def main():
             vault_icon = "🔓" if CostVaultService.is_unlocked() else "🔒"
             cost_menu_items = [
                 "💰 팀원별 예상 청구금액",
+                "🧾 기술지원료",
                 "✏️ 업무 시간 직접 수정 장표",
                 "🕒 시간 수정 감사 이력",
                 "⚙️ 직급별 시간당 단가 설정"

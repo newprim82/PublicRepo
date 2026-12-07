@@ -187,6 +187,40 @@ class DatabaseManager:
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_ah_created_at ON adjust_history(created_at DESC)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_ah_msg_hash ON adjust_history(msg_hash)")
 
+        # 🧾 기술지원료 사이트별 월간 정산 내역 테이블 (로컬 SQLite 미러)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS tech_support_fees (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                billing_ym TEXT NOT NULL,
+                row_seq INTEGER NOT NULL,
+                site_name TEXT NOT NULL,
+                sales_dept TEXT DEFAULT '',
+                sales_rep TEXT DEFAULT '',
+                author_dept TEXT DEFAULT '',
+                author_name TEXT DEFAULT '',
+                job_title TEXT DEFAULT '',
+                grade TEXT DEFAULT '',
+                unit_price INTEGER DEFAULT 0,
+                support_type TEXT DEFAULT '',
+                task_name TEXT DEFAULT '',
+                work_date TEXT NOT NULL,
+                work_weekday TEXT NOT NULL,
+                support_hours REAL DEFAULT 0.0,
+                task_count INTEGER DEFAULT 0,
+                total_amount INTEGER DEFAULT 0,
+                adj_support_hours REAL DEFAULT 0.0,
+                adj_task_count INTEGER DEFAULT 0,
+                adj_total_amount INTEGER DEFAULT 0,
+                note TEXT DEFAULT '',
+                created_at TEXT DEFAULT (datetime('now', 'localtime')),
+                UNIQUE(billing_ym, row_seq)
+            )
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_tsf_billing_ym ON tech_support_fees(billing_ym DESC)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_tsf_work_date ON tech_support_fees(work_date DESC)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_tsf_site_name ON tech_support_fees(site_name)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_tsf_author ON tech_support_fees(author_dept, author_name)")
+
         try:
             cursor.execute("PRAGMA journal_mode=WAL")
             cursor.execute("PRAGMA synchronous=NORMAL")
@@ -1556,6 +1590,219 @@ class DatabaseManager:
         except Exception as e:
             print(f"[DB 오류] 감사 이력 로컬 조회 실패: {e}")
             return pd.DataFrame()
+
+    # -------------------------------------------------------------
+    # 🧾 비용산정 > 기술지원료 (사이트 탭) 월간 정산 내역 CRUD
+    # -------------------------------------------------------------
+    TECH_SUPPORT_FEE_TABLE = "worktime_tech_support_fees"
+
+    def check_tech_support_table_ready(self) -> tuple[bool, str]:
+        """Supabase worktime_tech_support_fees 테이블 생성 및 접근 가능 여부 진단"""
+        if not (self.use_supabase and self.supabase):
+            return False, "Supabase 클라우드 DB 미연결 (로컬 SQLite 모드)"
+        try:
+            self.supabase.table(self.TECH_SUPPORT_FEE_TABLE).select("id").limit(1).execute()
+            return True, "OK"
+        except Exception as e:
+            return False, str(e)
+
+    def replace_tech_support_fees_by_month(
+        self,
+        billing_ym: str,
+        records: List[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        """
+        특정 귀속연월(billing_ym)의 기술지원료 상세 내역을 DB에 일괄 교체(Replace) 저장.
+        - 동일 월 재업로드 시 기존 해당 월 데이터만 삭제 후 신규 레코드 삽입하여 중복 방지.
+        """
+        ym = str(billing_ym or "").strip()
+        if not ym or not records:
+            return {
+                "saved_count": 0,
+                "supabase_synced": False,
+                "local_saved": False,
+                "error": "귀속연월 또는 저장할 레코드가 비어 있습니다."
+            }
+
+        normalized_rows: List[Dict[str, Any]] = []
+        for idx, r in enumerate(records, start=1):
+            normalized_rows.append({
+                "billing_ym": ym,
+                "row_seq": int(r.get("row_seq") or idx),
+                "site_name": str(r.get("site_name") or "").strip(),
+                "sales_dept": str(r.get("sales_dept") or "").strip(),
+                "sales_rep": str(r.get("sales_rep") or "").strip(),
+                "author_dept": str(r.get("author_dept") or "").strip(),
+                "author_name": str(r.get("author_name") or "").strip(),
+                "job_title": str(r.get("job_title") or "").strip(),
+                "grade": str(r.get("grade") or "").strip(),
+                "unit_price": int(round(float(r.get("unit_price") or 0))),
+                "support_type": str(r.get("support_type") or "").strip(),
+                "task_name": str(r.get("task_name") or "").strip(),
+                "work_date": str(r.get("work_date") or "").strip(),
+                "work_weekday": str(r.get("work_weekday") or "").strip(),
+                "support_hours": round(float(r.get("support_hours") or 0.0), 2),
+                "task_count": int(round(float(r.get("task_count") or 0))),
+                "total_amount": int(round(float(r.get("total_amount") or 0))),
+                "adj_support_hours": round(float(r.get("adj_support_hours") or 0.0), 2),
+                "adj_task_count": int(round(float(r.get("adj_task_count") or 0))),
+                "adj_total_amount": int(round(float(r.get("adj_total_amount") or 0))),
+                "note": str(r.get("note") or "").strip(),
+            })
+
+        supabase_synced = False
+        sb_error = ""
+        if self.use_supabase and self.supabase:
+            backup_rows: List[Dict[str, Any]] = []
+            try:
+                # 장애 시 복구용 기존 월 데이터 백업 (최대 5000건 범위)
+                prev_res = self.supabase.table(self.TECH_SUPPORT_FEE_TABLE)\
+                    .select("*")\
+                    .eq("billing_ym", ym)\
+                    .limit(5000)\
+                    .execute()
+                for row in (prev_res.data or []):
+                    cleaned = {k: v for k, v in row.items() if k not in ("id", "created_at")}
+                    backup_rows.append(cleaned)
+
+                self.supabase.table(self.TECH_SUPPORT_FEE_TABLE)\
+                    .delete()\
+                    .eq("billing_ym", ym)\
+                    .execute()
+
+                chunk_size = 500
+                for start in range(0, len(normalized_rows), chunk_size):
+                    chunk = normalized_rows[start:start + chunk_size]
+                    self.supabase.table(self.TECH_SUPPORT_FEE_TABLE).insert(chunk).execute()
+                supabase_synced = True
+            except Exception as e:
+                sb_error = str(e)
+                print(f"[DB 오류] 기술지원료 Supabase 저장 실패: {e}")
+                # delete 이후 insert 실패 시 이전 월 백업 복원 시도
+                if backup_rows:
+                    try:
+                        self.supabase.table(self.TECH_SUPPORT_FEE_TABLE)\
+                            .delete()\
+                            .eq("billing_ym", ym)\
+                            .execute()
+                        for start in range(0, len(backup_rows), 500):
+                            self.supabase.table(self.TECH_SUPPORT_FEE_TABLE).insert(backup_rows[start:start + 500]).execute()
+                    except Exception:
+                        pass
+
+        # 로컬 SQLite 원자적 교체
+        local_saved = False
+        local_count = 0
+        try:
+            conn = sqlite3.connect(str(config.LOCAL_DB_PATH), timeout=15.0)
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM tech_support_fees WHERE billing_ym = ?", (ym,))
+            cursor.executemany("""
+                INSERT INTO tech_support_fees (
+                    billing_ym, row_seq, site_name, sales_dept, sales_rep,
+                    author_dept, author_name, job_title, grade, unit_price,
+                    support_type, task_name, work_date, work_weekday,
+                    support_hours, task_count, total_amount,
+                    adj_support_hours, adj_task_count, adj_total_amount, note
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, [
+                (
+                    r["billing_ym"], r["row_seq"], r["site_name"], r["sales_dept"], r["sales_rep"],
+                    r["author_dept"], r["author_name"], r["job_title"], r["grade"], r["unit_price"],
+                    r["support_type"], r["task_name"], r["work_date"], r["work_weekday"],
+                    r["support_hours"], r["task_count"], r["total_amount"],
+                    r["adj_support_hours"], r["adj_task_count"], r["adj_total_amount"], r["note"]
+                )
+                for r in normalized_rows
+            ])
+            local_count = len(normalized_rows)
+            conn.commit()
+            conn.close()
+            local_saved = True
+        except Exception as e:
+            print(f"[DB 오류] 기술지원료 로컬 SQLite 저장 실패: {e}")
+            if not sb_error:
+                sb_error = str(e)
+
+        return {
+            "saved_count": local_count if local_saved else (len(normalized_rows) if supabase_synced else 0),
+            "supabase_synced": supabase_synced,
+            "local_saved": local_saved,
+            "error": sb_error,
+        }
+
+    def fetch_tech_support_fees(self, billing_yms: Optional[List[str]] = None) -> pd.DataFrame:
+        """
+        Supabase 우선(폴백: 로컬 SQLite) 기술지원료 내역 조회.
+        """
+        yms = [str(y).strip() for y in (billing_yms or []) if str(y).strip()]
+
+        if self.use_supabase and self.supabase:
+            try:
+                all_rows: List[Dict[str, Any]] = []
+                page_size = 1000
+                start = 0
+                while True:
+                    query = self.supabase.table(self.TECH_SUPPORT_FEE_TABLE)\
+                        .select("*")\
+                        .order("billing_ym", desc=True)\
+                        .order("row_seq", desc=False)
+                    if yms:
+                        query = query.in_("billing_ym", yms)
+                    res = query.range(start, start + page_size - 1).execute()
+                    rows = res.data or []
+                    all_rows.extend(rows)
+                    if len(rows) < page_size:
+                        break
+                    start += page_size
+                return pd.DataFrame(all_rows)
+            except Exception as e:
+                print(f"[DB 알림] 기술지원료 Supabase 조회 실패 (로컬 폴백): {e}")
+
+        try:
+            conn = sqlite3.connect(str(config.LOCAL_DB_PATH), timeout=15.0)
+            sql = "SELECT * FROM tech_support_fees WHERE 1=1"
+            params: List[Any] = []
+            if yms:
+                placeholders = ",".join("?" for _ in yms)
+                sql += f" AND billing_ym IN ({placeholders})"
+                params.extend(yms)
+            sql += " ORDER BY billing_ym DESC, row_seq ASC"
+            df = pd.read_sql_query(sql, conn, params=params)
+            conn.close()
+            return df
+        except Exception as e:
+            print(f"[DB 오류] 기술지원료 로컬 조회 실패: {e}")
+            return pd.DataFrame()
+
+    def delete_tech_support_fees_by_month(self, billing_ym: str) -> bool:
+        """특정 귀속연월(billing_ym) 기술지원료 데이터 삭제"""
+        ym = str(billing_ym or "").strip()
+        if not ym:
+            return False
+
+        ok = True
+        if self.use_supabase and self.supabase:
+            try:
+                self.supabase.table(self.TECH_SUPPORT_FEE_TABLE)\
+                    .delete()\
+                    .eq("billing_ym", ym)\
+                    .execute()
+            except Exception as e:
+                print(f"[DB 오류] 기술지원료 Supabase 월별 삭제 실패: {e}")
+                ok = False
+
+        try:
+            conn = sqlite3.connect(str(config.LOCAL_DB_PATH), timeout=15.0)
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM tech_support_fees WHERE billing_ym = ?", (ym,))
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            print(f"[DB 오류] 기술지원료 로컬 월별 삭제 실패: {e}")
+            ok = False
+
+        return ok
 
 
 db_manager = DatabaseManager()
