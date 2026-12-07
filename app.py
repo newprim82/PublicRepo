@@ -1,4 +1,4 @@
-# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 16:14 (Remove vault reset section from cost vault gateway)
+# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 16:22 (Option A: Align mon-sun 7d governance/AUTO_WEEKLY with calendar-month billing)
 import os
 import sys
 from pathlib import Path

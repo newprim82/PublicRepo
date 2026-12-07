@@ -182,7 +182,7 @@ class TestEmailAutoSchedule(unittest.TestCase):
         self.assertTrue(all(str(w).startswith("2026-10") for w in wk_df["주차"]))
 
     def test_weekly_report_first_week_keeps_wow_and_hides_single_row_matrix(self):
-        """월 1주차만 있는 월요일(2026-12-07) 발송 시 전주(11월 6주차) WoW 비교 유지 및 1행 비교표 생략 검증"""
+        """안 A 검증: 월 경계 월요일(2026-12-07) 발송 시 11/30(6h)+12/03(9h)=15h 월~일 7일 통합 vs 전주(9h) +66.7% WoW 비교"""
         mock_df = _build_multi_month_work_logs()
         fake_now = datetime(2026, 12, 7, 8, 0, 0, tzinfo=KST)
 
@@ -196,9 +196,10 @@ class TestEmailAutoSchedule(unittest.TestCase):
                 team_mappings_override={"홍길동": "기술 1팀"},
             )
 
-        self.assertIn("2026-12 1주차", subject)
-        # 12월 1주차(9.0h) vs 직전 주 11월 6주차(6.0h) => +3.0 (+50.0% vs 전주) 정상 산출 확인
-        self.assertIn("+50.0% vs 전주", html_content)
+        self.assertIn("2026-12 1주차 (11/30~12/06) (월~일 7일)", subject)
+        self.assertIn("15.0h", html_content)  # 11/30(6h) + 12/03(9h) 통합
+        # 11/30~12/06(15.0h) vs 직전 주 11/23~11/29(9.0h) => +6.0 (+66.7% vs 전주) 정상 산출 확인
+        self.assertIn("+66.7% vs 전주", html_content)
         # 1주차 단독이므로 주차별 비교표 및 엑셀 주차별_집계 시트 미생성
         self.assertNotIn("주차별 핵심 실적 종합 비교표", html_content)
         for excluded in ["2026-09", "2026-10", "2026-11"]:
@@ -477,6 +478,137 @@ class TestEmailAutoSchedule(unittest.TestCase):
 
         CostVaultService._last_auto_unlock_failed_fp = None
         CostVaultService._set_lockout_state(0, 0.0)
+
+    def test_auto_weekly_uses_mon_sun_7days_while_monthly_uses_calendar_month(self):
+        """안 A 검증: AUTO_WEEKLY는 11/30~12/06 7일 전체를, AUTO_MONTHLY는 12/01~12/31 달력 기준만 집계"""
+        from datetime import datetime, timezone, timedelta
+        from src.services.email_report_service import EmailReportService
+
+        kst = timezone(timedelta(hours=9))
+        mock_now_weekly = datetime(2026, 12, 7, 8, 0, 0, tzinfo=kst)
+        mock_now_monthly = datetime(2027, 1, 1, 8, 0, 0, tzinfo=kst)  # 전월(2026-12) 결산 검증용
+
+        raw_df = pd.DataFrame([
+            {
+                "msg_hash": "H_NOV30",
+                "log_type": "작업",
+                "worker_name": "김형일",
+                "worker_title": "수석",
+                "worker_team": "기술 1팀",
+                "client_name": "IM뱅크",
+                "task_description": "11월말 작업",
+                "start_time": "2026-11-30 09:00",
+                "end_time": "2026-11-30 19:00",
+                "actual_minutes": 600,
+                "estimated_minutes": 600,
+                "actual_hours": 10.0,
+                "estimated_hours": 10.0,
+                "total_hours": 10.0,
+                "status": "COMPLETED",
+                "is_night_work": False,
+                "is_weekend_work": False,
+            },
+            {
+                "msg_hash": "H_DEC02",
+                "log_type": "작업",
+                "worker_name": "김형일",
+                "worker_title": "수석",
+                "worker_team": "기술 1팀",
+                "client_name": "IM뱅크",
+                "task_description": "12월 1주 작업",
+                "start_time": "2026-12-02 09:00",
+                "end_time": "2026-12-06 15:00",
+                "actual_minutes": 2640,
+                "estimated_minutes": 2640,
+                "actual_hours": 44.0,
+                "estimated_hours": 44.0,
+                "total_hours": 44.0,
+                "status": "COMPLETED",
+                "is_night_work": False,
+                "is_weekend_work": True,
+            },
+            {
+                "msg_hash": "H_DEC08",
+                "log_type": "작업",
+                "worker_name": "김형일",
+                "worker_title": "수석",
+                "worker_team": "기술 1팀",
+                "client_name": "IM뱅크",
+                "task_description": "12월 2주 작업",
+                "start_time": "2026-12-08 09:00",
+                "end_time": "2026-12-08 19:00",
+                "actual_minutes": 1800,
+                "estimated_minutes": 1800,
+                "actual_hours": 30.0,
+                "estimated_hours": 30.0,
+                "total_hours": 30.0,
+                "status": "COMPLETED",
+                "is_night_work": False,
+                "is_weekend_work": False,
+            },
+        ])
+
+        with patch.object(db_manager, "fetch_all_work_logs", return_value=raw_df), \
+             patch("src.services.schedule_sync_service.ScheduleSyncService.combine_all_work_logs", side_effect=lambda d: d.copy()), \
+             patch("src.services.team_service.TeamService.get_team_mappings", return_value={"김형일": "기술 1팀"}), \
+             patch("src.services.team_service.TeamService.get_all_teams", return_value=["기술 1팀"]):
+            with patch("src.services.email_report_service.get_current_kst_time", return_value=mock_now_weekly):
+                subj_w, html_w, _ = EmailReportService.generate_weekly_report(
+                    selected_team="기술 1팀",
+                    dispatch_type="AUTO_WEEKLY",
+                )
+            with patch("src.services.email_report_service.get_current_kst_time", return_value=mock_now_monthly):
+                subj_m, html_m, _ = EmailReportService.generate_weekly_report(
+                    selected_team="기술 1팀",
+                    dispatch_type="AUTO_MONTHLY",
+                )
+
+        self.assertIn("2026-12 1주차 (11/30~12/06) (월~일 7일)", subj_w)
+        self.assertIn("54.0h", html_w)  # 11/30(10h) + 12/02~06(44h) = 54.0h
+        self.assertIn("2026-12 월간 전체", subj_m)
+        self.assertIn("74.0h", html_m)  # 순수 12월(44h + 30h) = 74.0h (11/30 제외)
+
+    def test_worker_view_overwork_uses_mon_sun_7day_preserving_monthly_scope(self):
+        """안 A 검증: worker_view 과중업무 판정은 월~일 7일(11/30 포함 54h)로 52h 초과 탐지 및 기존 키 호환"""
+        from src.dashboard.views.worker_view import evaluate_worker_overwork_statuses
+
+        df_raw = pd.DataFrame([
+            {
+                "msg_hash": "W_NOV30",
+                "log_type": "작업",
+                "worker_name": "김형일",
+                "worker_team": "기술 1팀",
+                "start_time": "2026-11-30 09:00",
+                "actual_hours": 10.0,
+                "status": "COMPLETED",
+                "week_label": "2026-11 6주차 (11/30~11/30)",
+            },
+            {
+                "msg_hash": "W_DEC02",
+                "log_type": "작업",
+                "worker_name": "김형일",
+                "worker_team": "기술 1팀",
+                "start_time": "2026-12-02 09:00",
+                "actual_hours": 44.0,
+                "status": "COMPLETED",
+                "week_label": "2026-12 1주차 (12/01~12/06)",
+            },
+        ])
+        mat_df = df_raw[df_raw["start_time"].str.startswith("2026-12")].copy()
+
+        res = evaluate_worker_overwork_statuses(mat_df, df_raw=df_raw, all_rewards={})
+        self.assertIn("🚨", res["status_by_worker"]["김형일"])
+        self.assertIn("54.0h", res["status_by_worker"]["김형일"])
+        self.assertEqual(res["cell_hours"][("김형일", "2026-12 1주차 (12/01~12/06)")], 54.0)
+
+        # 기존 월분할 라벨로 보상휴가가 저장된 경우도 정상 보상완료(✅) 호환
+        res_rew = evaluate_worker_overwork_statuses(
+            mat_df,
+            df_raw=df_raw,
+            all_rewards={("김형일", "2026-12 1주차 (12/01~12/06)"): {"leave_hours": 8.0}},
+        )
+        self.assertTrue(res_rew["status_by_worker"]["김형일"].startswith("✅"))
+        self.assertTrue(res_rew["cell_rewarded"][("김형일", "2026-12 1주차 (12/01~12/06)")])
 
 
 if __name__ == "__main__":

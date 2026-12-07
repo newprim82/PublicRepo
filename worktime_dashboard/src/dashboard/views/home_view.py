@@ -1168,6 +1168,7 @@ def render_overwork_banner_fragment(ov_df: pd.DataFrame, df_raw: Optional[pd.Dat
                                         f"🚨 {d_item['worker_name']}({d_item['short_w']}:{d_item['val']}h)",
                                         key=f"btn_chip_danger_{d_item['worker_name']}_{d_item['week_label']}",
                                         type="primary",
+                                        help=f"{d_item['week_label']} (월~일 7일 법정 기준)",
                                         use_container_width=True
                                     ):
                                         show_weekly_detail_dialog(d_item["worker_name"], mon_sun_df, default_week_name=d_item["week_label"])
@@ -1190,6 +1191,7 @@ def render_overwork_banner_fragment(ov_df: pd.DataFrame, df_raw: Optional[pd.Dat
                                         f"⚠️ {c_item['worker_name']}({c_item['short_w']}:{c_item['val']}h)",
                                         key=f"btn_chip_caution_{c_item['worker_name']}_{c_item['week_label']}",
                                         type="secondary",
+                                        help=f"{c_item['week_label']} (월~일 7일 법정 기준)",
                                         use_container_width=True
                                     ):
                                         show_weekly_detail_dialog(c_item["worker_name"], mon_sun_df, default_week_name=c_item["week_label"])
@@ -1211,6 +1213,7 @@ def render_overwork_banner_fragment(ov_df: pd.DataFrame, df_raw: Optional[pd.Dat
                                     if st.button(
                                         f"✅ {r_item['worker_name']}({r_item['short_w']}:{r_item['val']}h)",
                                         key=f"btn_chip_reward_{r_item['worker_name']}_{r_item['week_label']}",
+                                        help=f"{r_item['week_label']} (월~일 7일 법정 기준 · 보상 완료)",
                                         use_container_width=True
                                     ):
                                         show_weekly_detail_dialog(r_item["worker_name"], mon_sun_df, default_week_name=r_item["week_label"])

@@ -706,7 +706,7 @@ def render_work_summary_tab(df: pd.DataFrame, df_raw: pd.DataFrame, selected_tea
     # =========================================================================
     if len(available_weeks) > 1:
         st.markdown("#### 📅 1. 주차별 핵심 실적 종합 비교표 (Weekly Matrix)")
-        st.caption("선택된 월 내의 모든 주차별 공수, 인원, 주요 고객사 및 근무 건전성 흐름을 비교합니다.")
+        st.caption("선택된 월 내 날짜(1일~말일) 기준 주차별 실적과 **월~일 7일 법정 기준** 근무 건전성을 함께 비교합니다.")
         weekly_matrix_rows = []
         for w_label in available_weeks:
             sub_w = df_scope[df_scope["week_label"] == w_label]
@@ -740,7 +740,7 @@ def render_work_summary_tab(df: pd.DataFrame, df_raw: pd.DataFrame, selected_tea
                 "주요 지원 고객사 Top 2": w_top_c_str,
                 "🌙 야간": f"{w_night}건",
                 "🏖️ 주말": f"{w_wknd}건",
-                "근무 건전성": w_status
+                "근무 건전성(7일)": w_status
             })
         @st.fragment
         def _render_summary_weekly_matrix(rows, df_data):
@@ -777,7 +777,7 @@ def render_work_summary_tab(df: pd.DataFrame, df_raw: pd.DataFrame, selected_tea
     # 4. ⚖️ 인력 운영 건전성 & 법정 근로시간 거버넌스 (Workforce Governance)
     # =========================================================================
     st.markdown("#### ⚖️ 2. 인력 운영 건전성 & 법정 근로시간 거버넌스")
-    st.caption("주 52시간 근로시간 규정 준수 현황과 야간·주말 비정규 투입 비중을 진단합니다.")
+    st.caption("월 경계 주간(예: 11/30~12/06)은 전월 말일을 포함한 **월~일 7일 연속 합산 기준**으로 주 52h 근로시간 규정을 판정합니다. ([교육]·[휴가] 제외)")
 
     danger_str_list = [danger_detail_map.get(w, f"{w}({worker_hours.get(w, 0.0):.1f}h)") for w in danger_names]
     caution_str_list = [caution_detail_map.get(w, f"{w}({worker_hours.get(w, 0.0):.1f}h)") for w in caution_names]

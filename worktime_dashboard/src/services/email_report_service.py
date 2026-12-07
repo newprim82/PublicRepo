@@ -8,7 +8,7 @@ import pandas as pd
 from typing import Dict, Any, Tuple, Optional, List
 
 from ..database.supabase_client import db_manager
-from ..common.time_utils import get_current_kst_time, build_mon_sun_overwork_df
+from ..common.time_utils import get_current_kst_time, build_mon_sun_overwork_df, get_mon_sun_week_label
 from ..services.team_service import TeamService, UNASSIGNED_TEAM
 from ..services.client_normalizer import normalize_client_name
 from ..services.ai_briefing_service import FactExtractor, AIBriefingService
@@ -234,57 +234,131 @@ class EmailReportService:
                     if selected_team not in ["전체", "전체 팀"] and not prev_df.empty:
                         prev_df = prev_df[prev_df["worker_team"].apply(lambda t: is_same_team(t, selected_team))]
             else:
-                # 특정 주차 (월요일 아침 자동 발송 시 새벽 1건짜리 이번 주 대신 직전 완료된 주간 우선 선택)
-                if clean_target in all_available_weeks:
-                    target_week = clean_target
-                else:
-                    now_kst = get_current_kst_time()
-                    prev_day_week = get_week_label(now_kst - timedelta(days=1))
-                    if str(kwargs.get("dispatch_type", "")).upper() == "AUTO_WEEKLY" or now_kst.weekday() == 0:
-                        this_monday = (now_kst - timedelta(days=now_kst.weekday())).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
-                        raw_st = pd.to_datetime(df["start_time"], errors="coerce").dt.tz_localize(None)
-                        prev_week_set = set(df[raw_st < this_monday]["week_label"].dropna().unique())
-                        prev_weeks_ordered = [w for w in all_available_weeks if w in prev_week_set]
-                        target_week = prev_weeks_ordered[-1] if prev_weeks_ordered else (prev_day_week if prev_day_week in all_available_weeks else all_available_weeks[-1])
+                now_kst = get_current_kst_time()
+                is_auto_weekly = (str(kwargs.get("dispatch_type", "")).upper() == "AUTO_WEEKLY") and not clean_target
+                if is_auto_weekly:
+                    # 월요일 정기 주간 서머리: 월 경계(예: 11/30~12/06) 누락 없이 직전 완료된 월~일 7일 전체 추출
+                    this_monday = (now_kst - timedelta(days=now_kst.weekday())).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+                    prev_monday = this_monday - timedelta(days=7)
+                    prev_sunday_end = this_monday - timedelta(seconds=1)
+                    raw_st = pd.to_datetime(df["start_time"], errors="coerce").dt.tz_localize(None)
+                    auto_mask = (raw_st >= prev_monday) & (raw_st <= prev_sunday_end)
+                    if not auto_mask.any():
+                        completed_st = raw_st[raw_st < this_monday].dropna()
+                        if completed_st.empty:
+                            completed_st = raw_st.dropna()
+                        if not completed_st.empty:
+                            ref_dt = completed_st.max()
+                            prev_monday = (ref_dt - timedelta(days=ref_dt.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
+                            prev_sunday_end = prev_monday + timedelta(days=7) - timedelta(seconds=1)
+                            auto_mask = (raw_st >= prev_monday) & (raw_st <= prev_sunday_end)
+
+                    prev_sunday = prev_monday + timedelta(days=6)
+                    is_cross_month_week = (prev_monday.year != prev_sunday.year) or (prev_monday.month != prev_sunday.month)
+                    if is_cross_month_week:
+                        target_week = get_mon_sun_week_label(prev_monday) or (all_available_weeks[-1] if all_available_weeks else "주간")
                     else:
-                        target_week = all_available_weeks[-1]
-                df_active = df[df["week_label"] == target_week].copy()
-                if selected_team not in ["전체", "전체 팀"] and not df_active.empty:
-                    df_active = df_active[df_active["worker_team"].apply(lambda t: is_same_team(t, selected_team))]
+                        # 같은 달 내 월~일 주간은 대시보드 월 분할 주차 라벨과 명칭/번호를 100% 일치시킴
+                        target_week = get_week_label(prev_monday)
 
-                current_period_label = f"{selected_team} - {target_week}"
-                is_weekly_view = True
+                    df_active = df[auto_mask].copy()
+                    if selected_team not in ["전체", "전체 팀"] and not df_active.empty:
+                        df_active = df_active[df_active["worker_team"].apply(lambda t: is_same_team(t, selected_team))]
 
-                # 전주(WoW) 비교 데이터 (월 경계에서도 직전 주차를 정확히 찾기 위해 전체 정렬 목록 기준 탐색)
-                cur_w_idx = all_available_weeks.index(target_week) if target_week in all_available_weeks else -1
-                prev_df = pd.DataFrame()
-                if cur_w_idx > 0:
-                    prev_week_label = all_available_weeks[cur_w_idx - 1]
-                    prev_df = df[df["week_label"] == prev_week_label].copy()
+                    current_period_label = f"{selected_team} - {target_week} (월~일 7일)"
+                    is_weekly_view = True
+
+                    # 직전 주(WoW) 비교 데이터 역시 직전 월~일 7일 전체 기준
+                    prev_week_start = prev_monday - timedelta(days=7)
+                    prev_week_end = prev_monday - timedelta(seconds=1)
+                    prev_df = df[(raw_st >= prev_week_start) & (raw_st <= prev_week_end)].copy()
                     if selected_team not in ["전체", "전체 팀"] and not prev_df.empty:
                         prev_df = prev_df[prev_df["worker_team"].apply(lambda t: is_same_team(t, selected_team))]
+
+                    # 하단 주차별 비교표 및 엑셀 주차별_집계: 귀속 월의 이전 주차들과 나란히 비교(월 경계 첫 주 단독 시 비교표 생략)
+                    m_ym = re.match(r"^(\d{4}-\d{2})", str(target_week).strip())
+                    if m_ym and not is_cross_month_week:
+                        target_ym = m_ym.group(1)
+                        target_sort_key = _week_sort_key(target_week)
+                        available_weeks = [
+                            w for w in all_available_weeks
+                            if str(w).startswith(target_ym) and _week_sort_key(w) <= target_sort_key
+                        ]
+                        df_scope = df[df["week_label"].isin(available_weeks)].copy()
+                    elif m_ym and is_cross_month_week:
+                        target_ym = m_ym.group(1)
+                        # 경계 주(예: 10/26~11/01)가 해당 월의 말주인 경우 같은 달 이전 주차 + 금주 7일 통합 행으로 구성
+                        prior_weeks = [
+                            w for w in all_available_weeks
+                            if str(w).startswith(target_ym) and _week_sort_key(w) < _week_sort_key(target_week)
+                        ]
+                        # target_ym이 12월인데 12월 1주차가 경계 주라면 prior_weeks가 비므로 단독 1주차 처리
+                        if prior_weeks:
+                            available_weeks = prior_weeks + [target_week]
+                            df_prior = df[df["week_label"].isin(prior_weeks)].copy()
+                            df_curr_w = df[auto_mask].copy()
+                            if not df_curr_w.empty:
+                                df_curr_w["week_label"] = target_week
+                            df_scope = pd.concat([df_prior, df_curr_w], ignore_index=True)
+                            if "msg_hash" in df_scope.columns:
+                                df_scope = df_scope.drop_duplicates(subset=["msg_hash"])
+                        else:
+                            available_weeks = [target_week]
+                            df_scope = df_active.copy()
+                    else:
+                        available_weeks = [target_week]
+                        df_scope = df_active.copy()
                 else:
-                    cur_min_dt = df_active["start_time"].min() if not df_active.empty else None
-                    if cur_min_dt is not None:
-                        cur_monday = cur_min_dt - pd.Timedelta(days=cur_min_dt.weekday())
-                        cur_monday_start = cur_monday.replace(hour=0, minute=0, second=0, microsecond=0)
-                        prev_monday_start = cur_monday_start - pd.Timedelta(days=7)
-                        prev_sunday_end = cur_monday_start - pd.Timedelta(seconds=1)
-                        raw_dt = pd.to_datetime(df["start_time"], errors="coerce")
-                        prev_df = df[(raw_dt >= prev_monday_start) & (raw_dt <= prev_sunday_end)].copy()
+                    # 특정 주차 (월요일 아침 수동/특정 지정 시 직전 완료 주간 우선 선택)
+                    if clean_target in all_available_weeks:
+                        target_week = clean_target
+                    else:
+                        prev_day_week = get_week_label(now_kst - timedelta(days=1))
+                        if now_kst.weekday() == 0:
+                            this_monday = (now_kst - timedelta(days=now_kst.weekday())).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+                            raw_st = pd.to_datetime(df["start_time"], errors="coerce").dt.tz_localize(None)
+                            prev_week_set = set(df[raw_st < this_monday]["week_label"].dropna().unique())
+                            prev_weeks_ordered = [w for w in all_available_weeks if w in prev_week_set]
+                            target_week = prev_weeks_ordered[-1] if prev_weeks_ordered else (prev_day_week if prev_day_week in all_available_weeks else all_available_weeks[-1])
+                        else:
+                            target_week = all_available_weeks[-1]
+                    df_active = df[df["week_label"] == target_week].copy()
+                    if selected_team not in ["전체", "전체 팀"] and not df_active.empty:
+                        df_active = df_active[df_active["worker_team"].apply(lambda t: is_same_team(t, selected_team))]
+
+                    current_period_label = f"{selected_team} - {target_week}"
+                    is_weekly_view = True
+
+                    # 전주(WoW) 비교 데이터 (월 경계에서도 직전 주차를 정확히 찾기 위해 전체 정렬 목록 기준 탐색)
+                    cur_w_idx = all_available_weeks.index(target_week) if target_week in all_available_weeks else -1
+                    prev_df = pd.DataFrame()
+                    if cur_w_idx > 0:
+                        prev_week_label = all_available_weeks[cur_w_idx - 1]
+                        prev_df = df[df["week_label"] == prev_week_label].copy()
                         if selected_team not in ["전체", "전체 팀"] and not prev_df.empty:
                             prev_df = prev_df[prev_df["worker_team"].apply(lambda t: is_same_team(t, selected_team))]
+                    else:
+                        cur_min_dt = df_active["start_time"].min() if not df_active.empty else None
+                        if cur_min_dt is not None:
+                            cur_monday = cur_min_dt - pd.Timedelta(days=cur_min_dt.weekday())
+                            cur_monday_start = cur_monday.replace(hour=0, minute=0, second=0, microsecond=0)
+                            prev_monday_start = cur_monday_start - pd.Timedelta(days=7)
+                            prev_sunday_end = cur_monday_start - pd.Timedelta(seconds=1)
+                            raw_dt = pd.to_datetime(df["start_time"], errors="coerce")
+                            prev_df = df[(raw_dt >= prev_monday_start) & (raw_dt <= prev_sunday_end)].copy()
+                            if selected_team not in ["전체", "전체 팀"] and not prev_df.empty:
+                                prev_df = prev_df[prev_df["worker_team"].apply(lambda t: is_same_team(t, selected_team))]
 
-                # 📅 주차별 비교표 및 엑셀 주차별_집계는 대상 주차가 속한 해당 월(YYYY-MM)의 1주차 ~ target_week까지만 포함
-                m_ym = re.match(r"^(\d{4}-\d{2})", str(target_week).strip())
-                if m_ym:
-                    target_ym = m_ym.group(1)
-                    target_sort_key = _week_sort_key(target_week)
-                    available_weeks = [
-                        w for w in all_available_weeks
-                        if str(w).startswith(target_ym) and _week_sort_key(w) <= target_sort_key
-                    ]
-                    df_scope = df[df["week_label"].isin(available_weeks)].copy()
+                    # 📅 주차별 비교표 및 엑셀 주차별_집계는 대상 주차가 속한 해당 월(YYYY-MM)의 1주차 ~ target_week까지만 포함
+                    m_ym = re.match(r"^(\d{4}-\d{2})", str(target_week).strip())
+                    if m_ym:
+                        target_ym = m_ym.group(1)
+                        target_sort_key = _week_sort_key(target_week)
+                        available_weeks = [
+                            w for w in all_available_weeks
+                            if str(w).startswith(target_ym) and _week_sort_key(w) <= target_sort_key
+                        ]
+                        df_scope = df[df["week_label"].isin(available_weeks)].copy()
 
         # 직급(worker_title) 보강
         if "worker_title" not in df_active.columns:
@@ -666,7 +740,8 @@ class EmailReportService:
         weekly_matrix_section = ""
         if weekly_matrix_html:
             weekly_matrix_section = f"""
-            <div style="font-size: 15px; font-weight: 800; color: #002d42; margin-top: 24px; margin-bottom: 8px;">📅 1. 주차별 핵심 실적 종합 비교표 (Weekly Matrix)</div>
+            <div style="font-size: 15px; font-weight: 800; color: #002d42; margin-top: 24px; margin-bottom: 4px;">📅 1. 주차별 핵심 실적 종합 비교표 (Weekly Matrix)</div>
+            <div style="font-size: 11.5px; color: #64748b; margin-bottom: 8px;">※ 각 주차 실적은 달력 월(1일~말일) 기준이며, 건전성(주 52h)은 전월 말일을 포함한 월~일 7일 법정 기준입니다.</div>
             <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse: collapse; margin-bottom: 24px; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
                 <thead>
                     <tr style="background-color: #f1f5f9; color: #334155; font-size: 12px; font-weight: bold; border-bottom: 1.5px solid #cbd5e1;">
@@ -678,7 +753,7 @@ class EmailReportService:
                         <th style="padding: 8px 10px; text-align: left;">주요 고객사 Top 2</th>
                         <th style="padding: 8px 10px; text-align: center;">야간</th>
                         <th style="padding: 8px 10px; text-align: center;">주말</th>
-                        <th style="padding: 8px 10px; text-align: center;">건전성</th>
+                        <th style="padding: 8px 10px; text-align: center;">건전성(7일)</th>
                     </tr>
                 </thead>
                 <tbody>

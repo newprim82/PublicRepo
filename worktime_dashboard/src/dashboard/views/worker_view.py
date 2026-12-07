@@ -1,8 +1,10 @@
+from typing import Optional
 import pandas as pd
 import streamlit as st
 import plotly.express as px
 import plotly.graph_objects as go
 from ...analytics.stats_service import StatsService
+from ...common.time_utils import build_mon_sun_overwork_df
 from ...services.reward_leave_service import RewardLeaveService
 from ..common.dialogs import (
     show_worker_all_tasks_dialog,
@@ -193,11 +195,119 @@ def render_worker_charts_interactive(display_summary: pd.DataFrame, df: pd.DataF
 
 
 
+def evaluate_worker_overwork_statuses(
+    mat_df: pd.DataFrame,
+    df_raw: Optional[pd.DataFrame] = None,
+    all_rewards: Optional[dict] = None,
+) -> dict:
+    """
+    월~일 7일 법정 근로시간 기준으로 담당자별 과중업무/보상 상태를 계산합니다.
+    - 표의 월간 합계(mat_df)와 분리하여 11/30(월) 등 월 경계일 누락 없이 52h/40h를 판정합니다.
+    """
+    if all_rewards is None:
+        all_rewards = {}
+    if mat_df is None or mat_df.empty:
+        return {
+            "mon_sun_df": pd.DataFrame(),
+            "status_by_worker": {},
+            "cell_hours": {},
+            "cell_rewarded": {},
+            "clamped_to_mon_sun": {},
+        }
+
+    mon_sun_df = build_mon_sun_overwork_df(mat_df, df_raw)
+    if mon_sun_df.empty:
+        mon_sun_df = mat_df.copy()
+        if "status" in mon_sun_df.columns:
+            mon_sun_df = mon_sun_df[mon_sun_df["status"].isin(["COMPLETED", "PENDING"])]
+        if "orig_week_label" not in mon_sun_df.columns and "week_label" in mon_sun_df.columns:
+            mon_sun_df["orig_week_label"] = mon_sun_df["week_label"]
+
+    df_work = (
+        mon_sun_df[~mon_sun_df["log_type"].fillna("").astype(str).str.contains("교육|휴가")]
+        if "log_type" in mon_sun_df.columns
+        else mon_sun_df
+    )
+
+    orig_labels_map = {}
+    clamped_to_mon_sun = {}
+    if not mon_sun_df.empty and "orig_week_label" in mon_sun_df.columns:
+        for (wn, wl), grp in mon_sun_df.groupby(["worker_name", "week_label"]):
+            orig_set = {str(x) for x in grp["orig_week_label"].dropna().unique() if str(x).strip()}
+            orig_labels_map[(wn, wl)] = orig_set
+            for ol in orig_set:
+                clamped_to_mon_sun[(wn, ol)] = wl
+
+    wk_agg = (
+        df_work.groupby(["worker_name", "week_label"])["actual_hours"].sum().reset_index()
+        if not df_work.empty
+        else pd.DataFrame(columns=["worker_name", "week_label", "actual_hours"])
+    )
+    mon_sun_hours_map = {
+        (r["worker_name"], r["week_label"]): round(float(r["actual_hours"]), 1)
+        for _, r in wk_agg.iterrows()
+    }
+
+    worker_weeks = {}
+    for (w_name, wl), val in mon_sun_hours_map.items():
+        worker_weeks.setdefault(w_name, []).append((wl, val))
+
+    status_by_worker = {}
+    all_workers = set(mat_df["worker_name"].dropna().unique()) if "worker_name" in mat_df.columns else set()
+    for w_name in all_workers:
+        w_list = sorted(worker_weeks.get(w_name, []), key=lambda item: extract_week_sort_key(item[0]))
+        danger_52, caution_40, rewarded = [], [], []
+        for wl, val in w_list:
+            if val < 40.0:
+                continue
+            orig_set = orig_labels_map.get((w_name, wl), set())
+            is_rewarded = (w_name, wl) in all_rewards or any((w_name, ol) in all_rewards for ol in orig_set)
+            parts = str(wl).split(" ")
+            short_w = parts[-2] if len(parts) >= 2 else str(wl)
+            if len(parts) >= 2 and parts[-1].startswith("(") and orig_set and wl not in orig_set:
+                short_w = f"{short_w}{parts[-1]}"
+            if is_rewarded:
+                rewarded.append(f"{short_w}({val}h:보상완료)")
+            elif val >= 52.0:
+                danger_52.append(f"{short_w}({val}h)")
+            else:
+                caution_40.append(f"{short_w}({val}h)")
+
+        if danger_52:
+            status_by_worker[w_name] = "🚨 " + ", ".join(danger_52 + caution_40)
+        elif caution_40:
+            status_by_worker[w_name] = "⚠️ " + ", ".join(caution_40)
+        elif rewarded:
+            status_by_worker[w_name] = "✅ " + ", ".join(rewarded)
+        else:
+            status_by_worker[w_name] = "정상"
+
+    cell_hours = {}
+    cell_rewarded = {}
+    for (w_name, clamped_col), mon_sun_lbl in clamped_to_mon_sun.items():
+        h_val = mon_sun_hours_map.get((w_name, mon_sun_lbl), 0.0)
+        cell_hours[(w_name, clamped_col)] = h_val
+        orig_set = orig_labels_map.get((w_name, mon_sun_lbl), set())
+        cell_rewarded[(w_name, clamped_col)] = (
+            (w_name, mon_sun_lbl) in all_rewards
+            or (w_name, clamped_col) in all_rewards
+            or any((w_name, ol) in all_rewards for ol in orig_set)
+        )
+
+    return {
+        "mon_sun_df": mon_sun_df,
+        "status_by_worker": status_by_worker,
+        "cell_hours": cell_hours,
+        "cell_rewarded": cell_rewarded,
+        "clamped_to_mon_sun": clamped_to_mon_sun,
+    }
+
+
 @st.fragment
-def render_weekly_matrix_section(mat_df: pd.DataFrame):
+def render_weekly_matrix_section(mat_df: pd.DataFrame, df_raw: Optional[pd.DataFrame] = None):
     """주차별 팀원 투입 시간 매트릭스 표 및 클릭 시 세부 팝업 (화면 전체 새로고침 없는 독립 Fragment)"""
     if not mat_df.empty and "week_label" in mat_df.columns:
-        # 40시간 / 52시간 과중 업무 모니터링은 [교육] 구분 제외 기준으로 집계
+        # 40시간 / 52시간 과중 업무 모니터링은 [교육/휴가] 제외 + 월~일 7일 연속 법정 기준으로 판정
         df_for_pivot = mat_df[~mat_df["log_type"].fillna("").astype(str).str.contains("교육")] if "log_type" in mat_df.columns else mat_df
         pivot_df = df_for_pivot.pivot_table(
             index=["worker_name", "worker_team"],
@@ -210,7 +320,7 @@ def render_weekly_matrix_section(mat_df: pd.DataFrame):
         if not pivot_df.empty:
             week_cols = sorted(list(pivot_df.columns), key=extract_week_sort_key)
 
-            # 주간 최고(h) 및 기간 총시간(h) 계산
+            # 주간 최고(h) 및 기간 총시간(h) 계산 (달력 1일~말일 월간 정합성 유지)
             pivot_df["주간 최고(h)"] = pivot_df[week_cols].max(axis=1).round(1)
             pivot_df["기간 총시간(h)"] = pivot_df[week_cols].sum(axis=1).round(1)
 
@@ -221,40 +331,16 @@ def render_weekly_matrix_section(mat_df: pd.DataFrame):
                 "worker_team": "소속팀"
             })
 
-            # 보상 휴가 지급 내역 전수 로드
+            # 보상 휴가 지급 내역 전수 로드 & 월~일 7일 기준 과중업무 판정
             all_rewards = RewardLeaveService.get_all_reward_leaves()
+            ov_eval = evaluate_worker_overwork_statuses(mat_df, df_raw=df_raw, all_rewards=all_rewards)
+            mon_sun_df = ov_eval["mon_sun_df"]
+            status_by_worker = ov_eval["status_by_worker"]
+            cell_hours_map = ov_eval["cell_hours"]
+            cell_rewarded_map = ov_eval["cell_rewarded"]
+            clamped_to_mon_sun = ov_eval["clamped_to_mon_sun"]
 
-            def check_overwork(row):
-                w_name = row["담당자"]
-                danger_52_weeks = []   # 52시간 이상 (빨간색)
-                caution_40_weeks = []  # 40시간 이상 ~ 52시간 미만 (주황색)
-                rewarded_weeks = []    # 보상 완료 (녹색)
-
-                for c in week_cols:
-                    val = row[c]
-                    if val >= 40.0:
-                        short_w = c.split(" ")[-2] if " " in c else c
-                        is_rewarded = (w_name, c) in all_rewards
-                        if is_rewarded:
-                            rewarded_weeks.append(f"{short_w}({val}h:보상완료)")
-                        elif val >= 52.0:
-                            danger_52_weeks.append(f"{short_w}({val}h)")
-                        else:
-                            caution_40_weeks.append(f"{short_w}({val}h)")
-
-                if danger_52_weeks:
-                    # 52시간 초과 1건이라도 있으면 빨간색 경고
-                    all_unrewarded = danger_52_weeks + caution_40_weeks
-                    return "🚨 " + ", ".join(all_unrewarded)
-                elif caution_40_weeks:
-                    # 40~52시간 초과인 경우 주황색 경고
-                    return "⚠️ " + ", ".join(caution_40_weeks)
-                elif rewarded_weeks:
-                    # 모든 초과근무에 보상이 완료된 경우 녹색
-                    return "✅ " + ", ".join(rewarded_weeks)
-                return "정상"
-
-            pivot_df["🚨 과중업무 / 보상현황"] = pivot_df.apply(check_overwork, axis=1)
+            pivot_df["🚨 과중업무 / 보상현황"] = pivot_df["담당자"].map(status_by_worker).fillna("정상")
 
             # 컬럼 순서 변경: [담당자, 소속팀, 🚨 과중업무 / 보상현황, 주차별 컬럼들..., 주간 최고(h), 기간 총시간(h)]
             ordered_cols = ["담당자", "소속팀", "🚨 과중업무 / 보상현황"] + week_cols + ["주간 최고(h)", "기간 총시간(h)"]
@@ -317,9 +403,10 @@ def render_weekly_matrix_section(mat_df: pd.DataFrame):
                 w_name = row["담당자"]
                 for i, col in enumerate(row.index):
                     if col in week_cols:
-                        val = row[col]
+                        raw_val = row[col]
+                        val = cell_hours_map.get((w_name, col), raw_val)
                         if isinstance(val, (int, float)) and val >= 40.0:
-                            is_rewarded = (w_name, col) in all_rewards
+                            is_rewarded = cell_rewarded_map.get((w_name, col), (w_name, col) in all_rewards)
                             if is_rewarded:
                                 styles[i] = "background-color: #C8E6C9; color: #1B5E20; font-weight: bold;"
                             elif val >= 52.0:
@@ -407,7 +494,15 @@ def render_weekly_matrix_section(mat_df: pd.DataFrame):
                 if st.session_state.get("_last_matrix_modal_tok") != tok:
                     st.session_state["_last_matrix_modal_tok"] = tok
                     st.session_state[ver_key] = tbl_ver + 1
-                    show_weekly_detail_dialog(target_w_name, mat_df, default_week_name=target_col_name)
+                    dialog_df = mon_sun_df if not mon_sun_df.empty else mat_df
+                    mapped_wk = clamped_to_mon_sun.get((target_w_name, target_col_name))
+                    if mapped_wk:
+                        default_wk = mapped_wk
+                    elif target_col_name in week_cols:
+                        default_wk = target_col_name
+                    else:
+                        default_wk = None
+                    show_weekly_detail_dialog(target_w_name, dialog_df, default_week_name=default_wk)
 
 
 
@@ -598,7 +693,7 @@ def render_worker_view(df: pd.DataFrame, selected_team: str, month_desc: str, df
     st.markdown("---")
     st.markdown('<div id="weekly-monitor-section" style="scroll-margin-top: 60px;"></div>', unsafe_allow_html=True)
     st.markdown(f"##### 📆 {month_desc} - 주차(Week)별 팀원 투입 시간 현황 & 휴식 조율 모니터링")
-    st.caption("선택된 월의 **각 주차별 투입 시간(h)**을 한눈에 비교하여, 한 주에 너무 많이 일한 팀원을 파악하고 다음 주 휴식을 조율할 수 있습니다. (💡 주 40h/52h 법정 기준에 따라 구분이 **[교육]**인 시간은 합산에서 제외됩니다.)")
+    st.caption("월간 표 수치·총합은 **달력 월 내 날짜(1일~말일)** 기준이며, **🚨 과중업무 / 보상현황** 판정 및 상세 팝업은 **월~일 7일(전월 경계일 포함 · [교육]/[휴가] 제외)** 법정 기준으로 산정됩니다.")
 
 
-    render_weekly_matrix_section(df)
+    render_weekly_matrix_section(df, df_raw=df_raw)
