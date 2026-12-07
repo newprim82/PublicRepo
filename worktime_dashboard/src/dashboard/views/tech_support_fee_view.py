@@ -341,6 +341,13 @@ def render_tech_support_fee_view():
                     hide_index=True,
                 )
 
+        st.markdown("""
+        <div style="background: #f0f9ff; border: 1px solid #bae6fd; border-left: 5px solid #0284c7; border-radius: 8px; padding: 11px 15px; margin-bottom: 12px; font-size: 13px; color: #0f172a; line-height: 1.55;">
+            <span style="font-weight: 800; color: #0369a1;">📌 Note.</span>
+            엑셀 업로드 후 DB 저장 시 <b>이미 등록된 귀속연월의 정보가 있는 경우, 기존 데이터는 삭제되고 신규 업로드한 파일의 내역으로 자동 덮어씌워집니다.</b>
+        </div>
+        """, unsafe_allow_html=True)
+
         uploaded_files = st.file_uploader(
             "매월 기술지원료 엑셀 파일(.xlsx)을 업로드하세요 (여러 파일 동시 선택 가능 · 3번째 탭 '사이트' 자동 인식)",
             type=["xlsx"],
