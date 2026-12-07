@@ -48,6 +48,52 @@ def _excel_round_half_up(value: float) -> int:
     return int(value + 0.5) if value >= 0 else -int(-value + 0.5)
 
 
+def _fmt_hours_text(hours_val: float) -> str:
+    """Excel IF(x=INT(x), TEXT(x,"#,##0"), TEXT(x,"#,##0.##")) 와 동일한 시간 포맷"""
+    rounded = round(float(hours_val or 0.0), 2)
+    if abs(rounded - int(rounded)) < 1e-9:
+        return f"{int(rounded):,}"
+    s = f"{rounded:,.2f}".rstrip("0").rstrip(".")
+    return s
+
+
+def _build_internal_task_summary(
+    sub_internal: pd.DataFrame,
+    include_author: bool = False,
+    max_items: Optional[int] = None,
+) -> Tuple[str, int]:
+    """해당 월 내부업무 원래 작업명 목록을 시간과 함께 요약 문자열 및 줄 수로 반환"""
+    if sub_internal is None or sub_internal.empty:
+        return "-", 1
+
+    grouped: Dict[Tuple[str, str], float] = {}
+    order_keys: List[Tuple[str, str]] = []
+    for _, row in sub_internal.iterrows():
+        raw_task = re.sub(r"\s+", " ", str(row.get("task_name") or "")).strip() or "내부업무"
+        author = str(row.get("author_name") or "").strip() if include_author else ""
+        key = (author, raw_task)
+        hrs = float(pd.to_numeric(row.get("adj_support_hours"), errors="coerce") or 0.0)
+        if key not in grouped:
+            grouped[key] = 0.0
+            order_keys.append(key)
+        grouped[key] = round(grouped[key] + hrs, 2)
+
+    lines: List[str] = []
+    display_keys = order_keys[:max_items] if (max_items and len(order_keys) > max_items) else order_keys
+    for author, task_txt in display_keys:
+        hrs_txt = _fmt_hours_text(grouped[(author, task_txt)])
+        prefix = f"{author}: " if author else ""
+        if len(order_keys) == 1:
+            lines.append(f"{prefix}{task_txt} ({hrs_txt}h)")
+        else:
+            lines.append(f"• {prefix}{task_txt} ({hrs_txt}h)")
+
+    if max_items and len(order_keys) > max_items:
+        lines.append(f"• 외 {len(order_keys) - max_items}건")
+
+    return ("\n".join(lines) if lines else "-"), max(1, len(lines))
+
+
 def normalize_team_key(team_name: str) -> str:
     """'기술 1팀', '기술지원1팀' 등 표기 차이를 비교용 정규 키로 변환"""
     return re.sub(r"[\s지원]+", "", str(team_name or "")).strip()
@@ -184,6 +230,7 @@ def _build_formats(wb: xlsxwriter.Workbook) -> Dict[str, Any]:
         "section": f({"font_size": 10.5, "bold": True, "font_color": "#1F4E79", "bg_color": "#EDF2F8", "align": "left", "valign": "vcenter"}),
         "tbl_hdr": f({"bold": True, "font_color": "#FFFFFF", "bg_color": "#1F4E79", "align": "center", "valign": "vcenter", "text_wrap": True}),
         "body": f({"bg_color": "#FFFFFF", "align": "left", "valign": "vcenter"}),
+        "body_wrap": f({"bg_color": "#FFFFFF", "align": "left", "valign": "vcenter", "text_wrap": True}),
         "body_center": f({"bg_color": "#FFFFFF", "align": "center", "valign": "vcenter"}),
         "body_num": f({"bg_color": "#FFFFFF", "align": "right", "valign": "vcenter", "num_format": "#,##0"}),
         "body_hrs": f({"bg_color": "#FFFFFF", "align": "right", "valign": "vcenter", "num_format": "#,##0.##"}),
@@ -256,6 +303,11 @@ def _write_summary_sheet_xw(
 
     site_by_m: Dict[int, int] = {m: 0 for m in months_in_period}
     jd_by_m: Dict[int, int] = {m: 0 for m in months_in_period}
+    internal_hrs_by_m: Dict[int, float] = {m: 0.0 for m in months_in_period}
+    internal_amt_by_m: Dict[int, int] = {m: 0 for m in months_in_period}
+    internal_desc_by_m: Dict[int, Tuple[str, int]] = {m: ("-", 1) for m in months_in_period}
+
+    is_team_summary = bool(team_members_meta)
     if not df_calc.empty:
         cat_col = df_calc["fee_category"] if "fee_category" in df_calc.columns else pd.Series("사이트", index=df_calc.index)
         for m in months_in_period:
@@ -264,20 +316,38 @@ def _write_summary_sheet_xw(
                 c_sub = cat_col.loc[sub_m.index]
                 site_by_m[m] = int(round(float(pd.to_numeric(sub_m[c_sub == "사이트"]["adj_total_amount"], errors="coerce").fillna(0).sum())))
                 jd_by_m[m] = int(round(float(pd.to_numeric(sub_m[c_sub == "전담"]["adj_total_amount"], errors="coerce").fillna(0).sum())))
+                sub_int = sub_m[c_sub == "내부업무"]
+                if not sub_int.empty:
+                    internal_hrs_by_m[m] = round(float(pd.to_numeric(sub_int["adj_support_hours"], errors="coerce").fillna(0).sum()), 2)
+                    internal_amt_by_m[m] = int(round(float(pd.to_numeric(sub_int["adj_total_amount"], errors="coerce").fillna(0).sum())))
+                    internal_desc_by_m[m] = _build_internal_task_summary(
+                        sub_int,
+                        include_author=is_team_summary,
+                        max_items=6 if is_team_summary else None,
+                    )
 
     sum_site_actual = sum(site_by_m[m] for m in actual_months)
     sum_jd_actual = sum(jd_by_m[m] for m in actual_months)
     sum_base_actual = sum_site_actual + sum_jd_actual
+    sum_internal_h_actual = round(sum(internal_hrs_by_m[m] for m in actual_months), 2)
+    sum_internal_amt_actual = sum(internal_amt_by_m[m] for m in actual_months)
+    sum_total_actual = sum_base_actual + sum_internal_amt_actual
     avg_monthly = _excel_round_half_up(sum_base_actual / base_month_count) if base_month_count > 0 else 0
 
     base_by_m: Dict[int, int] = {}
+    total_by_m: Dict[int, int] = {}
     for m in actual_months:
         base_by_m[m] = site_by_m[m] + jd_by_m[m]
+        total_by_m[m] = base_by_m[m] + internal_amt_by_m[m]
     for m in forecast_months:
         base_by_m[m] = avg_monthly
+        total_by_m[m] = avg_monthly + internal_amt_by_m[m]
 
     sum_forecast = sum(base_by_m[m] for m in forecast_months)
     grand_base = sum_base_actual + sum_forecast
+    sum_internal_h_all = round(sum(internal_hrs_by_m[m] for m in months_in_period), 2)
+    sum_internal_amt_all = sum(internal_amt_by_m[m] for m in months_in_period)
+    grand_total_all = grand_base + sum_internal_amt_all
 
     b_val = int(annual_b_target) if annual_b_target and int(annual_b_target) > 0 else None
     c_val_cache: Any = _excel_round_half_up(b_val * 0.7) if b_val is not None else "-"
@@ -286,7 +356,7 @@ def _write_summary_sheet_xw(
     ach_status_by_m: Dict[int, str] = {}
     if isinstance(f6_cache, int):
         for m in months_in_period:
-            ach_status_by_m[m] = "달성" if base_by_m[m] >= f6_cache else "미달"
+            ach_status_by_m[m] = "달성" if total_by_m[m] >= f6_cache else "미달"
         ach_actual_cnt = sum(1 for m in actual_months if ach_status_by_m[m] == "달성")
         ach_all_cnt = sum(1 for m in months_in_period if ach_status_by_m[m] == "달성")
         miss_labels = [f"{m}월" for m in months_in_period if ach_status_by_m[m] == "미달"]
@@ -406,11 +476,11 @@ def _write_summary_sheet_xw(
         f"월평균 {avg_monthly:,}원 (사이트 {sum_site_actual:,}원 + 전담 {sum_jd_actual:,}원)",
     )
     _write_kv_row(
-        10, "• 내부업무 환산액", f"=G{r_subtotal}", 0,
+        10, "• 내부업무 환산액", f"=G{r_subtotal}", sum_internal_amt_actual,
         f'="총 "&IF(F{r_subtotal}=INT(F{r_subtotal}),TEXT(F{r_subtotal},"#,##0"),TEXT(F{r_subtotal},"#,##0.##"))&"시간 × "&TEXT($B$6,"#,##0")&"원"',
-        f"총 0시간 × {hourly_rate:,}원",
+        f"총 {_fmt_hours_text(sum_internal_h_actual)}시간 × {hourly_rate:,}원",
     )
-    _write_kv_row(11, f"• {actual_span_txt} 합산 업적", "=C9+C10", sum_base_actual, "기존 매출 합계 + 내부업무 환산액", bold=True)
+    _write_kv_row(11, f"• {actual_span_txt} 합산 업적", "=C9+C10", sum_total_actual, "기존 매출 합계 + 내부업무 환산액", bold=True)
 
     if has_forecast:
         f_span_txt = f"{forecast_months[0]}~{forecast_months[-1]}월" if len(forecast_months) > 1 else f"{forecast_months[0]}월"
@@ -430,8 +500,8 @@ def _write_summary_sheet_xw(
 
         _style_section_bar(16, f"■ 1~12월 {period_name} 총 합산")
         _write_kv_row(17, "• 기존/예상 매출 총합", "=C9+C15", grand_base, f"{actual_span_txt} 기존 매출 + {f_span_txt} 예상 합계")
-        _write_kv_row(18, "• 내부업무 환산 총합", f"=G{r_total}", 0, f'="총 "&IF(F{r_total}=INT(F{r_total}),TEXT(F{r_total},"#,##0"),TEXT(F{r_total},"#,##0.##"))&"시간"', "총 0시간")
-        _write_kv_row(19, "• 연간 총 업적 합계", "=C17+C18", grand_base, "연간 기존/예상 매출 총합 + 내부업무 환산 총합", bold=True)
+        _write_kv_row(18, "• 내부업무 환산 총합", f"=G{r_total}", sum_internal_amt_all, f'="총 "&IF(F{r_total}=INT(F{r_total}),TEXT(F{r_total},"#,##0"),TEXT(F{r_total},"#,##0.##"))&"시간"', f"총 {_fmt_hours_text(sum_internal_h_all)}시간")
+        _write_kv_row(19, "• 연간 총 업적 합계", "=C17+C18", grand_total_all, "연간 기존/예상 매출 총합 + 내부업무 환산 총합", bold=True)
 
     # 월별 상세 요약표
     _style_section_bar(tbl_header_banner_row, f"■ [월별 상세 요약표 ({period_span_txt}, {ds} 시트 자동 연동)]")
@@ -443,16 +513,17 @@ def _write_summary_sheet_xw(
     for i, m in enumerate(actual_months):
         r = actual_start_row + i
         r0 = r - 1
+        desc_txt, desc_lines = internal_desc_by_m[m]
         ws.write(r0, 1, f"{m}월", fmt["body_center"])
         ws.write_formula(r0, 2, _sumifs("W", m, "사이트"), fmt["body_num"], site_by_m[m])
         ws.write_formula(r0, 3, _sumifs("W", m, "전담"), fmt["body_num"], jd_by_m[m])
         ws.write_formula(r0, 4, f"=C{r}+D{r}", fmt["body_num"], base_by_m[m])
-        ws.write_formula(r0, 5, _sumifs("V", m, "내부업무"), fmt["body_hrs"], 0)
-        ws.write_formula(r0, 6, _sumifs("W", m, "내부업무"), fmt["body_num"], 0)
-        ws.write_formula(r0, 7, f"=E{r}+G{r}", fmt["body_num"], base_by_m[m])
+        ws.write_formula(r0, 5, _sumifs("V", m, "내부업무"), fmt["body_hrs"], internal_hrs_by_m[m])
+        ws.write_formula(r0, 6, _sumifs("W", m, "내부업무"), fmt["body_num"], internal_amt_by_m[m])
+        ws.write_formula(r0, 7, f"=E{r}+G{r}", fmt["body_num"], total_by_m[m])
         ws.write_formula(r0, 8, f'=IF(NOT(ISNUMBER($F$6)),"-",IF(H{r}>=$F$6,"달성","미달"))', fmt["body_center"], ach_status_by_m[m])
-        ws.write(r0, 9, "-", fmt["body"])
-        ws.set_row(r0, 20)
+        ws.write(r0, 9, desc_txt, fmt["body_wrap"] if desc_txt != "-" else fmt["body"])
+        ws.set_row(r0, max(20, min(140, 15 * desc_lines + 6)) if desc_txt != "-" else 20)
 
     # 실적 소계(또는 분기/반기 합계) 행
     sub_label = f"{actual_span_txt} 실적 소계" if has_forecast else f"{period_name} ({period_span_txt}) 합계"
@@ -466,9 +537,9 @@ def _write_summary_sheet_xw(
     ws.write_formula(sub_r0, 2, f"=SUM(C{actual_start_row}:C{actual_end_row})", sub_num_fmt, sum_site_actual)
     ws.write_formula(sub_r0, 3, f"=SUM(D{actual_start_row}:D{actual_end_row})", sub_num_fmt, sum_jd_actual)
     ws.write_formula(sub_r0, 4, f"=SUM(E{actual_start_row}:E{actual_end_row})", sub_num_fmt, sum_base_actual)
-    ws.write_formula(sub_r0, 5, f"=SUM(F{actual_start_row}:F{actual_end_row})", sub_hrs_fmt, 0)
-    ws.write_formula(sub_r0, 6, f"=SUM(G{actual_start_row}:G{actual_end_row})", sub_num_fmt, 0)
-    ws.write_formula(sub_r0, 7, f"=SUM(H{actual_start_row}:H{actual_end_row})", sub_num_fmt, sum_base_actual)
+    ws.write_formula(sub_r0, 5, f"=SUM(F{actual_start_row}:F{actual_end_row})", sub_hrs_fmt, sum_internal_h_actual)
+    ws.write_formula(sub_r0, 6, f"=SUM(G{actual_start_row}:G{actual_end_row})", sub_num_fmt, sum_internal_amt_actual)
+    ws.write_formula(sub_r0, 7, f"=SUM(H{actual_start_row}:H{actual_end_row})", sub_num_fmt, sum_total_actual)
     ws.write_formula(sub_r0, 8, f'=IF(ISNUMBER($F$6),COUNTIF(I{actual_start_row}:I{actual_end_row},"달성")&"회","-")', sub_center_fmt, sub_ach_cache)
     ws.write_formula(
         sub_r0, 9,
@@ -487,9 +558,9 @@ def _write_summary_sheet_xw(
             ws.write(r0, 2, "-", fmt["fc_center"])
             ws.write(r0, 3, "-", fmt["fc_center"])
             ws.write_formula(r0, 4, f"=ROUND($E${r_subtotal}/$C$6,0)", fmt["fc_num"], avg_monthly)
-            ws.write_formula(r0, 5, _sumifs("V", m, "내부업무"), fmt["fc_hrs"], 0)
-            ws.write_formula(r0, 6, _sumifs("W", m, "내부업무"), fmt["fc_num"], 0)
-            ws.write_formula(r0, 7, f"=E{r}+G{r}", fmt["fc_num"], avg_monthly)
+            ws.write_formula(r0, 5, _sumifs("V", m, "내부업무"), fmt["fc_hrs"], internal_hrs_by_m[m])
+            ws.write_formula(r0, 6, _sumifs("W", m, "내부업무"), fmt["fc_num"], internal_amt_by_m[m])
+            ws.write_formula(r0, 7, f"=E{r}+G{r}", fmt["fc_num"], total_by_m[m])
             ws.write_formula(r0, 8, f'=IF(NOT(ISNUMBER($F$6)),"-",IF(H{r}>=$F$6,"달성","미달"))', fmt["fc_center"], ach_status_by_m[m])
             ws.write_formula(r0, 9, '=$C$6&"개월 월평균 예상매출 적용"', fmt["fc_left"], f"{base_month_count}개월 월평균 예상매출 적용")
             ws.set_row(r0, 20)
@@ -499,9 +570,9 @@ def _write_summary_sheet_xw(
         ws.write_formula(tot_r0, 2, f"=C{r_subtotal}", fmt["tot_num"], sum_site_actual)
         ws.write_formula(tot_r0, 3, f"=D{r_subtotal}", fmt["tot_num"], sum_jd_actual)
         ws.write_formula(tot_r0, 4, f"=E{r_subtotal}+SUM(E{forecast_start_row}:E{forecast_end_row})", fmt["tot_num"], grand_base)
-        ws.write_formula(tot_r0, 5, f"=F{r_subtotal}+SUM(F{forecast_start_row}:F{forecast_end_row})", fmt["tot_hrs"], 0)
-        ws.write_formula(tot_r0, 6, f"=G{r_subtotal}+SUM(G{forecast_start_row}:G{forecast_end_row})", fmt["tot_num"], 0)
-        ws.write_formula(tot_r0, 7, f"=E{r_total}+G{r_total}", fmt["tot_num"], grand_base)
+        ws.write_formula(tot_r0, 5, f"=F{r_subtotal}+SUM(F{forecast_start_row}:F{forecast_end_row})", fmt["tot_hrs"], sum_internal_h_all)
+        ws.write_formula(tot_r0, 6, f"=G{r_subtotal}+SUM(G{forecast_start_row}:G{forecast_end_row})", fmt["tot_num"], sum_internal_amt_all)
+        ws.write_formula(tot_r0, 7, f"=E{r_total}+G{r_total}", fmt["tot_num"], grand_total_all)
         ws.write_formula(tot_r0, 8, f'=IF(ISNUMBER($F$6),{ach_count_expr}&"회","-")', fmt["tot_center"], tot_ach_cache)
         ws.write(tot_r0, 9, f"연간 총 업적 ({actual_span_txt} 실적 + {f_span_txt} 예상 + 내부업무)", fmt["tot_left"])
         ws.set_row(tot_r0, 24)
@@ -522,7 +593,9 @@ def _write_summary_sheet_xw(
 
         team_site_tot = 0
         team_jd_tot = 0
-        member_calcs: List[Tuple[int, int, int]] = []
+        team_int_h_tot = 0.0
+        team_int_amt_tot = 0
+        member_calcs: List[Tuple[int, int, int, float, int, int]] = []
         for member in team_members_meta:
             m_name = member["name"]
             if not df_calc.empty:
@@ -530,29 +603,35 @@ def _write_summary_sheet_xw(
                 cat_w = sub_w["fee_category"] if "fee_category" in sub_w.columns else pd.Series("사이트", index=sub_w.index)
                 ms = int(round(float(pd.to_numeric(sub_w[cat_w == "사이트"]["adj_total_amount"], errors="coerce").fillna(0).sum())))
                 mj = int(round(float(pd.to_numeric(sub_w[cat_w == "전담"]["adj_total_amount"], errors="coerce").fillna(0).sum())))
+                mi_h = round(float(pd.to_numeric(sub_w[cat_w == "내부업무"]["adj_support_hours"], errors="coerce").fillna(0).sum()), 2)
+                mi_amt = int(round(float(pd.to_numeric(sub_w[cat_w == "내부업무"]["adj_total_amount"], errors="coerce").fillna(0).sum())))
             else:
-                ms, mj = 0, 0
+                ms, mj, mi_h, mi_amt = 0, 0, 0.0, 0
             mb = ms + mj
+            mt = mb + mi_amt
             team_site_tot += ms
             team_jd_tot += mj
-            member_calcs.append((ms, mj, mb))
+            team_int_h_tot = round(team_int_h_tot + mi_h, 2)
+            team_int_amt_tot += mi_amt
+            member_calcs.append((ms, mj, mb, mi_h, mi_amt, mt))
         team_grand_tot = team_site_tot + team_jd_tot
+        team_total_ach = team_grand_tot + team_int_amt_tot
 
         for m_idx, member in enumerate(team_members_meta):
             mr = m_start + m_idx
             mr0 = mr - 1
             m_name = member["name"]
-            ms, mj, mb = member_calcs[m_idx]
-            share_val = (mb / team_grand_tot) if team_grand_tot > 0 else 0.0
+            ms, mj, mb, mi_h, mi_amt, mt = member_calcs[m_idx]
+            share_val = (mt / team_total_ach) if team_total_ach > 0 else 0.0
 
             ws.write(mr0, 1, m_name, fmt["body_center"])
             ws.write(mr0, 2, member.get("job_title", ""), fmt["body_center"])
             ws.write_formula(mr0, 3, f'=SUMIFS({ds}!$W$5:$W${d_end},{ds}!$J$5:$J${d_end},"{m_name}",{ds}!$B$5:$B${d_end},"사이트")', fmt["body_num"], ms)
             ws.write_formula(mr0, 4, f'=SUMIFS({ds}!$W$5:$W${d_end},{ds}!$J$5:$J${d_end},"{m_name}",{ds}!$B$5:$B${d_end},"전담")', fmt["body_num"], mj)
             ws.write_formula(mr0, 5, f"=D{mr}+E{mr}", fmt["body_num"], mb)
-            ws.write_formula(mr0, 6, f'=SUMIFS({ds}!$V$5:$V${d_end},{ds}!$J$5:$J${d_end},"{m_name}",{ds}!$B$5:$B${d_end},"내부업무")', fmt["body_hrs"], 0)
-            ws.write_formula(mr0, 7, f'=SUMIFS({ds}!$W$5:$W${d_end},{ds}!$J$5:$J${d_end},"{m_name}",{ds}!$B$5:$B${d_end},"내부업무")', fmt["body_num"], 0)
-            ws.write_formula(mr0, 8, f"=F{mr}+H{mr}", fmt["body_num"], mb)
+            ws.write_formula(mr0, 6, f'=SUMIFS({ds}!$V$5:$V${d_end},{ds}!$J$5:$J${d_end},"{m_name}",{ds}!$B$5:$B${d_end},"내부업무")', fmt["body_hrs"], mi_h)
+            ws.write_formula(mr0, 7, f'=SUMIFS({ds}!$W$5:$W${d_end},{ds}!$J$5:$J${d_end},"{m_name}",{ds}!$B$5:$B${d_end},"내부업무")', fmt["body_num"], mi_amt)
+            ws.write_formula(mr0, 8, f"=F{mr}+H{mr}", fmt["body_num"], mt)
             ws.write_formula(mr0, 9, f"=IF($I${m_sum_row}>0,I{mr}/$I${m_sum_row},0)", fmt["pct"], share_val)
             ws.set_row(mr0, 20)
 
@@ -562,10 +641,10 @@ def _write_summary_sheet_xw(
         ws.write_formula(msum0, 3, f"=SUM(D{m_start}:D{m_end})", fmt["tot_num"], team_site_tot)
         ws.write_formula(msum0, 4, f"=SUM(E{m_start}:E{m_end})", fmt["tot_num"], team_jd_tot)
         ws.write_formula(msum0, 5, f"=SUM(F{m_start}:F{m_end})", fmt["tot_num"], team_grand_tot)
-        ws.write_formula(msum0, 6, f"=SUM(G{m_start}:G{m_end})", fmt["tot_hrs"], 0)
-        ws.write_formula(msum0, 7, f"=SUM(H{m_start}:H{m_end})", fmt["tot_num"], 0)
-        ws.write_formula(msum0, 8, f"=SUM(I{m_start}:I{m_end})", fmt["tot_num"], team_grand_tot)
-        ws.write_formula(msum0, 9, f"=SUM(J{m_start}:J{m_end})", fmt["tot_pct"], 1.0 if team_grand_tot > 0 else 0.0)
+        ws.write_formula(msum0, 6, f"=SUM(G{m_start}:G{m_end})", fmt["tot_hrs"], team_int_h_tot)
+        ws.write_formula(msum0, 7, f"=SUM(H{m_start}:H{m_end})", fmt["tot_num"], team_int_amt_tot)
+        ws.write_formula(msum0, 8, f"=SUM(I{m_start}:I{m_end})", fmt["tot_num"], team_total_ach)
+        ws.write_formula(msum0, 9, f"=SUM(J{m_start}:J{m_end})", fmt["tot_pct"], 1.0 if team_total_ach > 0 else 0.0)
         ws.set_row(msum0, 22)
         cur_r = m_sum_row + 2
 
@@ -603,7 +682,7 @@ def _write_summary_sheet_xw(
     ws.write(r_crit4 - 1, 1, "데이터 기준 / 비고", fmt["body_bold"])
     ws.write(
         r_crit4 - 1, 2,
-        note_source_text or f"• 원본 출처: DB 적재 {year}년 {period_span_txt} 기술지원료(사이트 + 전담) 기준  • 연차·교육 등 내부업무는 [{ds}] 하단에 추가 입력 시 자동 합산",
+        note_source_text or f"• 원본 출처: DB 적재 {year}년 {period_span_txt} 기술지원료(사이트 + 전담 + 내부업무) 기준  • 추가 연차·교육 등은 [{ds}] 하단에 수동 입력 시 자동 합산",
         fmt["muted"],
     )
 
@@ -635,13 +714,13 @@ def _write_summary_sheet_xw(
     _msg_line(
         cur_r,
         f'="• 내부업무 환산액: "&TEXT(C10,"#,##0")&"원 (총 "&IF(F{r_subtotal}=INT(F{r_subtotal}),TEXT(F{r_subtotal},"#,##0"),TEXT(F{r_subtotal},"#,##0.##"))&"시간 × "&TEXT($B$6,"#,##0")&"원)"',
-        f"• 내부업무 환산액: 0원 (총 0시간 × {hourly_rate:,}원)",
+        f"• 내부업무 환산액: {sum_internal_amt_actual:,}원 (총 {_fmt_hours_text(sum_internal_h_actual)}시간 × {hourly_rate:,}원)",
     )
     cur_r += 1
     _msg_line(
         cur_r,
         f'="• {actual_span_txt} 합산 업적: "&TEXT(C11,"#,##0")&"원"',
-        f"• {actual_span_txt} 합산 업적: {sum_base_actual:,}원",
+        f"• {actual_span_txt} 합산 업적: {sum_total_actual:,}원",
         bold=True,
     )
     cur_r += 2
@@ -669,10 +748,10 @@ def _write_summary_sheet_xw(
         _msg_line(
             cur_r,
             f'="• 내부업무 환산 총합: "&TEXT(C18,"#,##0")&"원 ("&IF(F{r_total}=INT(F{r_total}),TEXT(F{r_total},"#,##0"),TEXT(F{r_total},"#,##0.##"))&"시간)"',
-            "• 내부업무 환산 총합: 0원 (0시간)",
+            f"• 내부업무 환산 총합: {sum_internal_amt_all:,}원 ({_fmt_hours_text(sum_internal_h_all)}시간)",
         )
         cur_r += 1
-        _msg_line(cur_r, '="• 연간 총 업적 합계: "&TEXT(C19,"#,##0")&"원"', f"• 연간 총 업적 합계: {grand_base:,}원", bold=True)
+        _msg_line(cur_r, '="• 연간 총 업적 합계: "&TEXT(C19,"#,##0")&"원"', f"• 연간 총 업적 합계: {grand_total_all:,}원", bold=True)
         cur_r += 2
 
     _msg_line(cur_r, "[월별 상세 내역 (매출 / 내부업무 구분)]", bold=True)
@@ -684,9 +763,12 @@ def _write_summary_sheet_xw(
         m_rev_label = "예상매출" if is_fc else "기본매출"
         m_rev_suffix = f" ({actual_span_txt} 평균)" if is_fc else ""
         m_amt = base_by_m[m]
-        _msg_line(cur_r, f'="[{m_title}] 합산 업적: "&TEXT(H{mr},"#,##0")&"원"', f"[{m_title}] 합산 업적: {m_amt:,}원", bold=True)
+        m_tot_amt = total_by_m[m]
+        m_int_h = internal_hrs_by_m[m]
+        m_int_amt = internal_amt_by_m[m]
+        _msg_line(cur_r, f'="[{m_title}] 합산 업적: "&TEXT(H{mr},"#,##0")&"원"', f"[{m_title}] 합산 업적: {m_tot_amt:,}원", bold=True)
         _msg_line(cur_r + 1, f'="• {m_rev_label}: "&TEXT(E{mr},"#,##0")&"원{m_rev_suffix}"', f"• {m_rev_label}: {m_amt:,}원{m_rev_suffix}")
-        _msg_line(cur_r + 2, f'="• 내부업무: "&TEXT(G{mr},"#,##0")&"원 (총 "&IF(F{mr}=INT(F{mr}),TEXT(F{mr},"#,##0"),TEXT(F{mr},"#,##0.##"))&"시간)"', "• 내부업무: 0원 (총 0시간)")
+        _msg_line(cur_r + 2, f'="• 내부업무: "&TEXT(G{mr},"#,##0")&"원 (총 "&IF(F{mr}=INT(F{mr}),TEXT(F{mr},"#,##0"),TEXT(F{mr},"#,##0.##"))&"시간)"', f"• 내부업무: {m_int_amt:,}원 (총 {_fmt_hours_text(m_int_h)}시간)")
         cur_r += 4
 
     _msg_line(cur_r, f"=C{r_crit1}", crit1_cache)
@@ -714,12 +796,16 @@ def _write_detail_sheet_xw(
     # 3행 요약 사전 계산
     site_sum = 0
     jd_sum = 0
+    int_h_sum = 0.0
+    int_amt_sum = 0
     adj_h_sum = 0.0
     adj_amt_sum = 0
     if df_detail is not None and not df_detail.empty:
         cat_col = df_detail["fee_category"] if "fee_category" in df_detail.columns else pd.Series("사이트", index=df_detail.index)
         site_sum = int(round(float(pd.to_numeric(df_detail[cat_col == "사이트"]["adj_total_amount"], errors="coerce").fillna(0).sum())))
         jd_sum = int(round(float(pd.to_numeric(df_detail[cat_col == "전담"]["adj_total_amount"], errors="coerce").fillna(0).sum())))
+        int_h_sum = round(float(pd.to_numeric(df_detail[cat_col == "내부업무"]["adj_support_hours"], errors="coerce").fillna(0).sum()), 2)
+        int_amt_sum = int(round(float(pd.to_numeric(df_detail[cat_col == "내부업무"]["adj_total_amount"], errors="coerce").fillna(0).sum())))
         adj_h_sum = round(float(pd.to_numeric(df_detail["adj_support_hours"], errors="coerce").fillna(0).sum()), 2)
         adj_amt_sum = int(round(float(pd.to_numeric(df_detail["adj_total_amount"], errors="coerce").fillna(0).sum())))
 
@@ -746,7 +832,7 @@ def _write_detail_sheet_xw(
         f'TEXT(SUMIFS(V{data_start}:V{data_end},B{data_start}:B{data_end},"내부업무"),"#,##0"),'
         f'TEXT(SUMIFS(V{data_start}:V{data_end},B{data_start}:B{data_end},"내부업무"),"#,##0.##"))&"시간)"',
         fmt["body_bold"],
-        f"사이트: {site_sum:,}원  |  전담: {jd_sum:,}원  |  내부업무: 0원 (0시간)",
+        f"사이트: {site_sum:,}원  |  전담: {jd_sum:,}원  |  내부업무: {int_amt_sum:,}원 ({_fmt_hours_text(int_h_sum)}시간)",
     )
     ws.write_formula(2, 21, f"=SUM(V{data_start}:V{data_end})", fmt["sub_hrs"], adj_h_sum)
     ws.write_formula(2, 22, f"=SUM(W{data_start}:W{data_end})", fmt["sub_num"], adj_amt_sum)

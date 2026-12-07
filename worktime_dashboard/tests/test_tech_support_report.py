@@ -353,6 +353,134 @@ class TestTechSupportReport(unittest.TestCase):
         self.assertEqual(expanded, ["이순신", "홍길동"])
         self.assertEqual(picked_teams, ["기술1팀"])
 
+    def test_parse_internal_from_gago_and_priority_over_duplicate(self):
+        # 1) '가공' 시트만 존재하는 월(1~8월 형태) 파싱
+        wb = openpyxl.load_workbook(io.BytesIO(_create_site_and_jeondam_workbook_bytes()))
+        ws_gago = wb.create_sheet("가공")
+        gago_hdr = [
+            "전담여부", "#", "사이트명", "ㅇ1.사이트명(수작업)", "ㅇ2.소속", "ㅇ3.영업담당",
+            "영업담당", "T/F", "프로젝트코드", "9.업무구분 상세", "ㅇ4.수행부서", "ㅇ6.직급",
+            "ㅇ5.수행자", "ㅇ7.등급", "ㅇ8.단가", "ㅇ11.수행일자", "ㅇ.10처리내역",
+            "ㅇ12.지원시간", "검증", "검증2", "키워드", "키워드검사", "지원금액",
+        ]
+        ws_gago.append(gago_hdr)
+        ws_gago.append([
+            None, "#29401-1", "에스케이쉴더스(주)", "내부업무", "기술본부", "기술본부(내부업부)",
+            "홍길동", False, "2026-TN-0030", "고객지원 교육", "기술지원1팀", "수석",
+            "홍길동", "S/E-B", 80000, datetime(2026, 1, 10), "SK쉴더스 R&R 회신",
+            "2.00", "2.00", "O", 0, "SK", 160000,
+        ])
+        ws_gago.append([
+            None, "#29402-1", "홍길동", "내부업무", "기술본부", "기술본부(내부업부)",
+            "이명노", False, "TNC004", "교육및세미나", "기술지원1팀", "수석",
+            "홍길동", "S/E-B", 80000, datetime(2026, 1, 20), "익스트림 DCN 세미나",
+            "3.50", "3.50", "O", 0, "익스트림", 0,  # 금액 0일 때 단가*시간 폴백 검증
+        ])
+        ws_gago.append([
+            None, "#29999-1", "일반고객사", "일반고객사", "사업1본부1팀", "곽담당",
+            "곽담당", False, "2026-TN-0001", "정기점검", "기술지원1팀", "수석",
+            "홍길동", "S/E-B", 80000, datetime(2026, 1, 25), "정기점검 수행",
+            "4.00", "4.00", "O", 0, "일반", 320000,
+        ])
+
+        buf1 = io.BytesIO()
+        wb.save(buf1)
+        parsed = parse_tech_support_excel(buf1.getvalue(), filename="26년_1월_기술지원료.xlsx")
+        recon = parsed["reconciliation"]
+        self.assertEqual(recon["site_rows"], 1)
+        self.assertEqual(recon["jeondam_rows"], 2)
+        self.assertEqual(recon["internal_rows"], 2)
+        self.assertEqual(recon["internal_hours"], 5.5)
+        self.assertEqual(recon["internal_amount"], 440000)
+        self.assertEqual(recon["combined_amount"], 1962000)  # 재경팀 매출 검산(사이트+전담)에 내부업무 미포함
+        self.assertTrue(all(r["fee_category"] == "내부업무" and r["site_name"] == "내부업무" for r in parsed["internal_records"]))
+        self.assertIn("원사이트: 에스케이쉴더스(주)", parsed["internal_records"][0]["note"])
+        self.assertIn("#29401-1", parsed["internal_records"][0]["note"])
+
+        # 2) 별도 '내부업무' 시트 + '가공' 시트가 동시에 존재할 때 '내부업무' 시트 우선(중복 방지)
+        ws_int = wb.create_sheet("내부업무")
+        ws_int.append(["NO.", "사이트명", "작성부서명", "작성자명", "직급", "단가", "작업명", "작업일", "지원공수", "합계2"])
+        ws_int.append(["1", "내부업무", "기술지원1팀", "이순신", "과장", 65000, "10월 사내 교육", datetime(2026, 10, 5), 2.0, 130000])
+        buf2 = io.BytesIO()
+        wb.save(buf2)
+        parsed2 = parse_tech_support_excel(buf2.getvalue(), filename="26년_10월_기술지원료.xlsx")
+        self.assertEqual(parsed2["internal_sheet_name"], "내부업무")
+        self.assertEqual(parsed2["reconciliation"]["internal_rows"], 1)
+        self.assertEqual(parsed2["internal_records"][0]["author_name"], "이순신")
+        self.assertEqual(parsed2["internal_records"][0]["adj_total_amount"], 130000)
+
+    def test_internal_work_report_caches_overachievement_and_task_descriptions(self):
+        # 연 B기준 120,000,000 -> 월 초과달성 기준 F6 = 11,000,000
+        # 홍길동 1월: 기본매출 10,600,000 (미만) + 내부업무 6h(480,000원) = 합산 11,080,000 -> 달성!
+        df = pd.DataFrame([
+            {
+                "billing_ym": "2026-01", "fee_category": "사이트", "row_seq": 1,
+                "site_name": "고객A", "sales_dept": "사업1", "sales_rep": "영업1",
+                "author_dept": "기술지원1팀", "author_name": "홍길동", "job_title": "수석", "grade": "S/E-B",
+                "unit_price": 80000, "support_type": "신규설치", "task_name": "네트워크 구축",
+                "work_date": "2026-01-10", "end_date": "", "work_weekday": "토",
+                "support_hours": 100.0, "task_count": 1, "support_unit": "", "total_amount": 10600000,
+                "rate_multiplier": None, "adj_support_hours": 100.0, "adj_task_count": 1,
+                "adj_total_amount": 10600000, "note": "",
+            },
+            {
+                "billing_ym": "2026-01", "fee_category": "내부업무", "row_seq": 1,
+                "site_name": "내부업무", "sales_dept": "기술본부", "sales_rep": "홍길동",
+                "author_dept": "기술지원1팀", "author_name": "홍길동", "job_title": "수석", "grade": "S/E-B",
+                "unit_price": 80000, "support_type": "고객지원 교육", "task_name": "경찰청 상부링 전환",
+                "work_date": "2026-01-12", "end_date": "", "work_weekday": "월",
+                "support_hours": 2.0, "task_count": 1, "support_unit": "", "total_amount": 160000,
+                "rate_multiplier": None, "adj_support_hours": 2.0, "adj_task_count": 1,
+                "adj_total_amount": 160000, "note": "[#29032-1]",
+            },
+            {
+                "billing_ym": "2026-01", "fee_category": "내부업무", "row_seq": 2,
+                "site_name": "내부업무", "sales_dept": "기술본부", "sales_rep": "홍길동",
+                "author_dept": "기술지원1팀", "author_name": "홍길동", "job_title": "수석", "grade": "S/E-B",
+                "unit_price": 80000, "support_type": "고객지원 교육", "task_name": "경찰청 상부링 전환",
+                "work_date": "2026-01-13", "end_date": "", "work_weekday": "화",
+                "support_hours": 3.0, "task_count": 1, "support_unit": "", "total_amount": 240000,
+                "rate_multiplier": None, "adj_support_hours": 3.0, "adj_task_count": 1,
+                "adj_total_amount": 240000, "note": "[#29033-1]",
+            },
+            {
+                "billing_ym": "2026-01", "fee_category": "내부업무", "row_seq": 3,
+                "site_name": "내부업무", "sales_dept": "기술본부", "sales_rep": "홍길동",
+                "author_dept": "기술지원1팀", "author_name": "홍길동", "job_title": "수석", "grade": "S/E-B",
+                "unit_price": 80000, "support_type": "세미나", "task_name": "익스트림 DCN 세미나",
+                "work_date": "2026-01-15", "end_date": "", "work_weekday": "목",
+                "support_hours": 1.0, "task_count": 1, "support_unit": "", "total_amount": 80000,
+                "rate_multiplier": None, "adj_support_hours": 1.0, "adj_task_count": 1,
+                "adj_total_amount": 80000, "note": "[#29326-1]",
+            },
+        ])
+
+        team_map = {"홍길동": "기술지원1팀"}
+        q1_bytes = generate_author_achievement_excel(
+            df_all=df,
+            author_name="홍길동",
+            year=2026,
+            period_key="Q1",
+            team_mappings=team_map,
+            annual_b_target=120000000,
+        )
+        wb_val = openpyxl.load_workbook(io.BytesIO(q1_bytes), data_only=True)
+        ws = wb_val["업적요약"]
+        # R10(내부업무 환산액), R11(합산 업적), R16(1월 행) 캐시값 검증
+        self.assertEqual(ws["C10"].value, 480000)
+        self.assertEqual(ws["C11"].value, 11080000)
+        self.assertEqual(ws["F16"].value, 6.0)
+        self.assertEqual(ws["G16"].value, 480000)
+        self.assertEqual(ws["H16"].value, 11080000)
+        self.assertEqual(ws["I16"].value, "달성")  # 내부업무 합산 기준 달성 캐시!
+        # 월별 내부업무 원래 내용 요약 확인 (동일 작업명 2h+3h -> 5h 합산)
+        j16_txt = str(ws["J16"].value or "")
+        self.assertIn("경찰청 상부링 전환 (5h)", j16_txt)
+        self.assertIn("익스트림 DCN 세미나 (1h)", j16_txt)
+
+        ws_det = wb_val["전체내역"]
+        self.assertIn("내부업무: 480,000원 (6시간)", str(ws_det["C3"].value or ""))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -38,7 +38,7 @@ def _get_cached_tech_support_fees() -> pd.DataFrame:
 
 @st.cache_data(show_spinner=False)
 def _cached_parse_site_excel(file_hash: str, file_bytes: bytes, filename: str) -> Dict[str, Any]:
-    return parse_tech_support_excel(file_bytes, filename=filename, include_jeondam=True)
+    return parse_tech_support_excel(file_bytes, filename=filename, include_jeondam=True, include_internal=True)
 
 
 @st.cache_data(max_entries=16, show_spinner=False)
@@ -146,9 +146,9 @@ def _render_report_generator_fragment(df_db: pd.DataFrame, existing_months: List
     st.markdown("""
     <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 5px solid #1f4e79; border-radius: 8px; padding: 11px 15px; margin-bottom: 14px; font-size: 13px; color: #0f172a; line-height: 1.55;">
         <span style="font-weight: 800; color: #1f4e79;">📑 업적 요약 보고서</span>
-        DB에 누적된 <b>사이트 + 전담</b> 데이터를 바탕으로 <b>[업적요약] + [전체내역]</b> 수식 연동 엑셀을 생성합니다.
+        DB에 누적된 <b>사이트 + 전담 + 내부업무</b> 데이터를 바탕으로 <b>[업적요약] + [전체내역]</b> 수식 연동 엑셀을 생성합니다.
         <b>연간</b> 선택 시 미집계 잔여 월은 실적 월평균 예상매출로 자동 반영되며, <b>분기·반기</b>는 확정 실적만 집계됩니다.
-        (연차·교육 등 내부업무는 다운로드 후 <code>[전체내역]</code> 하단 점선 영역에 추가 입력하면 즉시 자동 합산됩니다.)
+        (추가 연차·교육 등은 다운로드 후 <code>[전체내역]</code> 하단 점선 영역에 추가 입력하면 즉시 자동 합산됩니다.)
     </div>
     """, unsafe_allow_html=True)
 
@@ -212,6 +212,7 @@ def _render_report_generator_fragment(df_db: pd.DataFrame, existing_months: List
     db_sig = (
         len(df_db),
         int(pd.to_numeric(df_db["adj_total_amount"], errors="coerce").fillna(0).sum()),
+        int(round(float(pd.to_numeric(df_db["adj_support_hours"], errors="coerce").fillna(0).sum()) * 100)),
         tuple(existing_months),
     )
     b_target_int = int(annual_b_target)
@@ -262,13 +263,16 @@ def _render_report_generator_fragment(df_db: pd.DataFrame, existing_months: List
                 )
                 site_sum = int(df_prev[cat_series == "사이트"]["adj_total_amount"].sum()) if not df_prev.empty else 0
                 jeondam_sum = int(df_prev[cat_series == "전담"]["adj_total_amount"].sum()) if not df_prev.empty else 0
-                tot_sum = site_sum + jeondam_sum
+                internal_sum = int(df_prev[cat_series == "내부업무"]["adj_total_amount"].sum()) if not df_prev.empty else 0
+                internal_h = float(pd.to_numeric(df_prev[cat_series == "내부업무"]["adj_support_hours"], errors="coerce").fillna(0).sum()) if not df_prev.empty else 0.0
+                tot_sum = site_sum + jeondam_sum + internal_sum
 
                 st.markdown(f"""
-                <div class="tsf-kpi-row">
-                    <div class="tsf-kpi-card teal"><div class="tsf-kpi-label">기본매출 (사이트)</div><div class="tsf-kpi-val" style="font-size:19px;">{site_sum:,}원</div><div class="tsf-kpi-sub">{len(df_prev):,}건</div></div>
-                    <div class="tsf-kpi-card blue"><div class="tsf-kpi-label">기본매출 (전담)</div><div class="tsf-kpi-val" style="font-size:19px;">{jeondam_sum:,}원</div><div class="tsf-kpi-sub">{sel_year} {p_label}</div></div>
-                    <div class="tsf-kpi-card amber"><div class="tsf-kpi-label">합계</div><div class="tsf-kpi-val" style="font-size:19px;">{tot_sum:,}원</div><div class="tsf-kpi-sub">{'잔여월 예상 포함' if period_key == 'annual' and max_m < 12 else '확정 실적'}</div></div>
+                <div class="tsf-kpi-row" style="gap: 10px;">
+                    <div class="tsf-kpi-card teal" style="min-width: 145px;"><div class="tsf-kpi-label">기본매출 (사이트)</div><div class="tsf-kpi-val" style="font-size:18px;">{site_sum:,}원</div><div class="tsf-kpi-sub">{len(df_prev[cat_series == "사이트"]) if not df_prev.empty else 0:,}건</div></div>
+                    <div class="tsf-kpi-card blue" style="min-width: 145px;"><div class="tsf-kpi-label">기본매출 (전담)</div><div class="tsf-kpi-val" style="font-size:18px;">{jeondam_sum:,}원</div><div class="tsf-kpi-sub">{len(df_prev[cat_series == "전담"]) if not df_prev.empty else 0:,}건</div></div>
+                    <div class="tsf-kpi-card navy" style="min-width: 145px;"><div class="tsf-kpi-label">내부업무</div><div class="tsf-kpi-val" style="font-size:18px;">{internal_sum:,}원</div><div class="tsf-kpi-sub">{internal_h:,.2f}h</div></div>
+                    <div class="tsf-kpi-card amber" style="min-width: 145px;"><div class="tsf-kpi-label">합산 업적</div><div class="tsf-kpi-val" style="font-size:18px;">{tot_sum:,}원</div><div class="tsf-kpi-sub">{'잔여월 예상 전' if period_key == 'annual' and max_m < 12 else '확정 실적'}</div></div>
                 </div>
                 """, unsafe_allow_html=True)
 
@@ -333,14 +337,17 @@ def _render_report_generator_fragment(df_db: pd.DataFrame, existing_months: List
                     )
                     site_sum_t = int(df_prev_t[cat_series_t == "사이트"]["adj_total_amount"].sum())
                     jeondam_sum_t = int(df_prev_t[cat_series_t == "전담"]["adj_total_amount"].sum())
-                    tot_sum_t = site_sum_t + jeondam_sum_t
+                    internal_sum_t = int(df_prev_t[cat_series_t == "내부업무"]["adj_total_amount"].sum())
+                    internal_h_t = float(pd.to_numeric(df_prev_t[cat_series_t == "내부업무"]["adj_support_hours"], errors="coerce").fillna(0).sum())
+                    tot_sum_t = site_sum_t + jeondam_sum_t + internal_sum_t
                     member_cnt = df_prev_t["author_name"].nunique()
 
                     st.markdown(f"""
-                    <div class="tsf-kpi-row">
-                        <div class="tsf-kpi-card teal"><div class="tsf-kpi-label">팀 사이트 매출</div><div class="tsf-kpi-val" style="font-size:19px;">{site_sum_t:,}원</div><div class="tsf-kpi-sub">{member_cnt}명 · {len(df_prev_t):,}건</div></div>
-                        <div class="tsf-kpi-card blue"><div class="tsf-kpi-label">팀 전담 매출</div><div class="tsf-kpi-val" style="font-size:19px;">{jeondam_sum_t:,}원</div><div class="tsf-kpi-sub">{sel_year} {p_label}</div></div>
-                        <div class="tsf-kpi-card amber"><div class="tsf-kpi-label">팀 합계</div><div class="tsf-kpi-val" style="font-size:19px;">{tot_sum_t:,}원</div><div class="tsf-kpi-sub">총 {member_cnt + 2}개 시트 생성</div></div>
+                    <div class="tsf-kpi-row" style="gap: 10px;">
+                        <div class="tsf-kpi-card teal" style="min-width: 145px;"><div class="tsf-kpi-label">팀 사이트 매출</div><div class="tsf-kpi-val" style="font-size:18px;">{site_sum_t:,}원</div><div class="tsf-kpi-sub">{member_cnt}명 · {len(df_prev_t):,}건</div></div>
+                        <div class="tsf-kpi-card blue" style="min-width: 145px;"><div class="tsf-kpi-label">팀 전담 매출</div><div class="tsf-kpi-val" style="font-size:18px;">{jeondam_sum_t:,}원</div><div class="tsf-kpi-sub">{sel_year} {p_label}</div></div>
+                        <div class="tsf-kpi-card navy" style="min-width: 145px;"><div class="tsf-kpi-label">팀 내부업무</div><div class="tsf-kpi-val" style="font-size:18px;">{internal_sum_t:,}원</div><div class="tsf-kpi-sub">{internal_h_t:,.2f}h</div></div>
+                        <div class="tsf-kpi-card amber" style="min-width: 145px;"><div class="tsf-kpi-label">팀 합산 업적</div><div class="tsf-kpi-val" style="font-size:18px;">{tot_sum_t:,}원</div><div class="tsf-kpi-sub">총 {member_cnt + 2}개 시트 생성</div></div>
                     </div>
                     """, unsafe_allow_html=True)
 
@@ -431,8 +438,8 @@ def render_tech_support_fee_view():
     with col_title:
         st.markdown("""
         <div style="margin-bottom: 8px;">
-            <div class="tsf-title"><span>🧾</span><span>기술지원료 (사이트·전담 월간 정산 DB & 업적 요약)</span></div>
-            <div class="tsf-desc">매월 기술지원료 엑셀의 <b>사이트</b> · <b>전담</b> 내역을 Supabase DB에 월별로 누적 저장하고, 분기·반기·연 업적 요약 엑셀을 자동 생성합니다.</div>
+            <div class="tsf-title"><span>🧾</span><span>기술지원료 (사이트·전담·내부업무 월간 정산 DB & 업적 요약)</span></div>
+            <div class="tsf-desc">매월 기술지원료 엑셀의 <b>사이트</b> · <b>전담</b> · <b>내부업무</b> 내역을 Supabase DB에 월별로 누적 저장하고, 분기·반기·연 업적 요약 엑셀을 자동 생성합니다.</div>
         </div>
         """, unsafe_allow_html=True)
 
@@ -474,35 +481,42 @@ def render_tech_support_fee_view():
             st.info("💡 아직 DB에 적재된 기술지원료 내역이 없습니다. 오른쪽 **[📥 월별 엑셀 업로드 & 저장]** 탭에서 월별 엑셀 파일을 업로드해 주세요.")
         else:
             total_rows = len(df_db)
-            total_sites = df_db["site_name"].nunique() if "site_name" in df_db.columns else 0
+            total_sites = df_db[df_db["site_name"] != "내부업무"]["site_name"].nunique() if "site_name" in df_db.columns else 0
             sum_adj_h = float(pd.to_numeric(df_db["adj_support_hours"], errors="coerce").fillna(0).sum())
             sum_orig_amt = int(pd.to_numeric(df_db["total_amount"], errors="coerce").fillna(0).sum())
             sum_adj_amt = int(pd.to_numeric(df_db["adj_total_amount"], errors="coerce").fillna(0).sum())
 
-            # 월별 적재 요약 현황
+            # 월별 적재 요약 현황 (청구매출 vs 내부업무 분리 집계)
             with st.expander(f"📅 월별 DB 적재 현황 ({len(existing_months)}개월 / 총 {total_rows:,}건)", expanded=False):
-                ym_summary = (
-                    df_db.groupby("billing_ym", as_index=False)
-                    .agg(
-                        건수=("row_seq", "count"),
-                        사이트수=("site_name", "nunique"),
-                        조정지원공수=("adj_support_hours", "sum"),
-                        원본합계=("total_amount", "sum"),
-                        금액조정합계2=("adj_total_amount", "sum"),
-                    )
-                    .sort_values("billing_ym", ascending=False)
-                )
+                ym_rows: List[Dict[str, Any]] = []
+                for ym_val, grp in df_db.groupby("billing_ym"):
+                    g_cat = grp["fee_category"] if "fee_category" in grp.columns else pd.Series("사이트", index=grp.index)
+                    g_bill = grp[g_cat != "내부업무"]
+                    g_int = grp[g_cat == "내부업무"]
+                    ym_rows.append({
+                        "billing_ym": ym_val,
+                        "건수": len(grp),
+                        "사이트수": g_bill["site_name"].nunique() if "site_name" in g_bill.columns else 0,
+                        "청구매출합계": int(pd.to_numeric(g_bill["adj_total_amount"], errors="coerce").fillna(0).sum()),
+                        "내부업무건수": len(g_int),
+                        "내부업무공수": round(float(pd.to_numeric(g_int["adj_support_hours"], errors="coerce").fillna(0).sum()), 2),
+                        "내부업무환산액": int(pd.to_numeric(g_int["adj_total_amount"], errors="coerce").fillna(0).sum()),
+                        "조정지원공수": round(float(pd.to_numeric(grp["adj_support_hours"], errors="coerce").fillna(0).sum()), 2),
+                    })
+                ym_summary = pd.DataFrame(ym_rows).sort_values("billing_ym", ascending=False)
                 st.dataframe(
                     ym_summary,
                     use_container_width=True,
                     hide_index=True,
                     column_config={
                         "billing_ym": st.column_config.TextColumn("귀속연월"),
-                        "건수": st.column_config.NumberColumn("건수", format="%d건"),
-                        "사이트수": st.column_config.NumberColumn("사이트 수", format="%d개사"),
-                        "조정지원공수": st.column_config.NumberColumn("[조정] 지원공수", format="%.2fh"),
-                        "원본합계": st.column_config.NumberColumn("원본 합계", format="%d원"),
-                        "금액조정합계2": st.column_config.NumberColumn("[금액조정] 합계2", format="%d원"),
+                        "건수": st.column_config.NumberColumn("전체 건수", format="%d건"),
+                        "사이트수": st.column_config.NumberColumn("청구 사이트", format="%d개사"),
+                        "청구매출합계": st.column_config.NumberColumn("청구매출 (사이트+전담)", format="%d원"),
+                        "내부업무건수": st.column_config.NumberColumn("내부업무", format="%d건"),
+                        "내부업무공수": st.column_config.NumberColumn("내부(H)", format="%.2fh"),
+                        "내부업무환산액": st.column_config.NumberColumn("내부 환산액", format="%d원"),
+                        "조정지원공수": st.column_config.NumberColumn("전체 공수", format="%.2fh"),
                     },
                 )
                 del_col1, del_col2 = st.columns([3, 1])
@@ -548,7 +562,7 @@ def render_tech_support_fee_view():
                 sel_types = st.multiselect("지원유형", options=type_opts, default=[], key="tsf_filter_types")
             with f_col7:
                 cat_opts = sorted(df_f["fee_category"].dropna().astype(str).unique()) if "fee_category" in df_f.columns else ["사이트"]
-                sel_cats = st.multiselect("구분(사이트/전담)", options=cat_opts, default=[], key="tsf_filter_cats")
+                sel_cats = st.multiselect("구분 (사이트/전담/내부업무)", options=cat_opts, default=[], key="tsf_filter_cats")
             with f_col8:
                 search_kw = st.text_input("작업명 / 영업담당자 / 비고 검색", value="", key="tsf_filter_search", placeholder="키워드 입력")
 
@@ -576,19 +590,27 @@ def render_tech_support_fee_view():
 
             # KPI 4종
             f_cnt = len(df_f)
-            f_sites = df_f["site_name"].nunique() if not df_f.empty else 0
+            f_cat_s = df_f["fee_category"] if (not df_f.empty and "fee_category" in df_f.columns) else pd.Series("사이트", index=df_f.index)
+            f_sites = df_f[df_f["site_name"] != "내부업무"]["site_name"].nunique() if not df_f.empty else 0
             f_adj_h = float(pd.to_numeric(df_f["adj_support_hours"], errors="coerce").fillna(0).sum()) if not df_f.empty else 0.0
             f_orig_amt = int(pd.to_numeric(df_f["total_amount"], errors="coerce").fillna(0).sum()) if not df_f.empty else 0
             f_adj_amt = int(pd.to_numeric(df_f["adj_total_amount"], errors="coerce").fillna(0).sum()) if not df_f.empty else 0
+            f_bill_amt = int(pd.to_numeric(df_f[f_cat_s != "내부업무"]["adj_total_amount"], errors="coerce").fillna(0).sum()) if not df_f.empty else 0
+            f_int_amt = int(pd.to_numeric(df_f[f_cat_s == "내부업무"]["adj_total_amount"], errors="coerce").fillna(0).sum()) if not df_f.empty else 0
             amt_diff = f_adj_amt - f_orig_amt
             diff_label = f"+{amt_diff:,}원" if amt_diff > 0 else (f"{amt_diff:,}원" if amt_diff < 0 else "조정 차액 0원")
+            amt_sub_txt = (
+                f"청구 {f_bill_amt:,}원 + 내부 {f_int_amt:,}원"
+                if f_int_amt > 0
+                else f"조정 차액: {diff_label} (전체 {sum_adj_amt:,}원)"
+            )
 
             st.markdown(f"""
             <div class="tsf-kpi-row">
                 <div class="tsf-kpi-card navy">
                     <div class="tsf-kpi-label">조회 작업 건수</div>
                     <div class="tsf-kpi-val">{f_cnt:,}건</div>
-                    <div class="tsf-kpi-sub">대상 사이트 {f_sites:,}개사 (전체 누적 {total_rows:,}건)</div>
+                    <div class="tsf-kpi-sub">대상 사이트 {f_sites:,}개사 (누적 {total_sites:,}개사)</div>
                 </div>
                 <div class="tsf-kpi-card teal">
                     <div class="tsf-kpi-label">[금액조정] 지원공수</div>
@@ -603,7 +625,7 @@ def render_tech_support_fee_view():
                 <div class="tsf-kpi-card amber">
                     <div class="tsf-kpi-label">[금액조정] 합계2</div>
                     <div class="tsf-kpi-val">{f_adj_amt:,}원</div>
-                    <div class="tsf-kpi-sub">조정 차액: {diff_label} (전체 {sum_adj_amt:,}원)</div>
+                    <div class="tsf-kpi-sub">{amt_sub_txt}</div>
                 </div>
             </div>
             """, unsafe_allow_html=True)
@@ -665,13 +687,13 @@ def render_tech_support_fee_view():
         st.markdown("""
         <div style="background: #f0f9ff; border: 1px solid #bae6fd; border-left: 5px solid #0284c7; border-radius: 8px; padding: 11px 15px; margin-bottom: 12px; font-size: 13px; color: #0f172a; line-height: 1.55;">
             <span style="font-weight: 800; color: #0369a1;">📌 Note.</span>
-            엑셀 업로드 시 <b>3번째 탭(사이트)</b>과 <b>4번째 탭(전담)</b>을 함께 저장하며, <b>이미 등록된 귀속연월의 정보가 있는 경우 기존 데이터는 삭제되고 신규 업로드한 파일의 내역으로 자동 덮어씌워집니다.</b>
+            엑셀 업로드 시 <b>3번째 탭(사이트)</b> · <b>4번째 탭(전담)</b> · <b>내부업무</b>(<code>내부업무</code> 시트 우선, 없으면 <code>가공</code> 시트 내 <code>내부업무</code> 행 자동 추출)를 함께 저장하며, <b>이미 등록된 귀속연월의 정보가 있는 경우 기존 데이터는 삭제되고 신규 업로드한 파일의 내역으로 자동 덮어씌워집니다.</b>
         </div>
         """, unsafe_allow_html=True)
 
         uploader_nonce = int(st.session_state.get("tsf_uploader_nonce", 0))
         uploaded_files = st.file_uploader(
-            "매월 기술지원료 엑셀 파일(.xlsx)을 업로드하세요 (여러 파일 동시 선택 가능 · '사이트' + '전담' 탭 자동 인식)",
+            "매월 기술지원료 엑셀 파일(.xlsx)을 업로드하세요 (여러 파일 동시 선택 가능 · '사이트' + '전담' + '내부업무' 자동 인식)",
             type=["xlsx"],
             accept_multiple_files=True,
             key=f"tsf_excel_uploader_{uploader_nonce}",
@@ -717,7 +739,8 @@ def render_tech_support_fee_view():
 
                     with c_name:
                         jd_lbl = f" + {parsed['jeondam_sheet_name']}" if parsed.get("jeondam_sheet_name") else ""
-                        st.markdown(f"**📄 {item['filename']}**  \n:gray[시트: {parsed['sheet_name']}{jd_lbl} · 요약행 {parsed['skipped_summary_rows']}건 제외]")
+                        int_lbl = f" + {parsed['internal_source']}" if parsed.get("internal_sheet_name") else " · 내부업무 미포함"
+                        st.markdown(f"**📄 {item['filename']}**  \n:gray[시트: {parsed['sheet_name']}{jd_lbl}{int_lbl} · 요약행 {parsed['skipped_summary_rows']}건 제외]")
                     with c_ym:
                         target_ym = st.text_input(
                             "귀속연월 (YYYY-MM)",
@@ -731,20 +754,25 @@ def render_tech_support_fee_view():
                             if recon.get("jeondam_rows", 0) > 0
                             else ""
                         )
+                        int_txt = (
+                            f" | 내부업무 **{recon['internal_rows']:,}건**({recon['internal_hours']:,.2f}h · {recon['internal_amount']:,}원)"
+                            if recon.get("internal_rows", 0) > 0
+                            else " | 내부업무 0건"
+                        )
                         if excel_totals is not None and recon["is_matched"] and recon.get("jeondam_matched") is not False:
                             st.success(
-                                f"✅ 100% 일치 · 사이트 **{recon['site_rows']:,}건**({recon['parsed_adj_amount']:,}원){jd_txt} · "
-                                f"총 **{recon['combined_amount']:,}원**"
+                                f"✅ 매출 100% 일치 · 사이트 **{recon['site_rows']:,}건**({recon['parsed_adj_amount']:,}원){jd_txt} · "
+                                f"청구매출 **{recon['combined_amount']:,}원**{int_txt}"
                             )
                         elif excel_totals is not None and recon["is_matched"] is False:
                             st.warning(
                                 f"⚠️ 사이트 합계 차이 · 엑셀({excel_totals['adj_task_count']:,}건/{excel_totals['adj_support_hours']:,.2f}h/{excel_totals['adj_total_amount']:,}원) "
-                                f"vs 파싱({recon['parsed_adj_count']:,}건/{recon['parsed_adj_hours']:,.2f}h/{recon['parsed_adj_amount']:,}원)"
+                                f"vs 파싱({recon['parsed_adj_count']:,}건/{recon['parsed_adj_hours']:,.2f}h/{recon['parsed_adj_amount']:,}원){int_txt}"
                             )
                         else:
                             st.info(
                                 f"ℹ️ 파싱 완료 · 사이트 **{recon['site_rows']:,}건**({recon['parsed_adj_amount']:,}원){jd_txt} · "
-                                f"총 **{recon['combined_amount']:,}원**"
+                                f"청구매출 **{recon['combined_amount']:,}원**{int_txt}"
                             )
 
                     item["target_ym"] = target_ym
@@ -778,14 +806,18 @@ def render_tech_support_fee_view():
                 total_rows_all = sum(item["parsed"]["reconciliation"]["detail_rows"] for item in parsed_items)
                 total_hours_all = sum(item["parsed"]["reconciliation"]["parsed_adj_hours"] for item in parsed_items)
                 total_amt_all = sum(item["parsed"]["reconciliation"]["combined_amount"] for item in parsed_items)
+                total_int_rows_all = sum(item["parsed"]["reconciliation"].get("internal_rows", 0) for item in parsed_items)
+                total_int_hours_all = round(sum(item["parsed"]["reconciliation"].get("internal_hours", 0.0) for item in parsed_items), 2)
+                total_int_amt_all = sum(item["parsed"]["reconciliation"].get("internal_amount", 0) for item in parsed_items)
 
                 if len(parsed_items) == 1:
                     sel_preview_item = parsed_items[0]
                 else:
                     st.info(
                         f"📦 **일괄 업로드 총계**: {len(parsed_items)}개 파일 · "
-                        f"**{total_rows_all:,}건** · 사이트 조정 공수 **{total_hours_all:,.2f}h** · "
-                        f"사이트+전담 합계 **{total_amt_all:,}원**"
+                        f"총 **{total_rows_all:,}건** · 사이트 공수 **{total_hours_all:,.2f}h** · "
+                        f"청구매출(사이트+전담) **{total_amt_all:,}원** · "
+                        f"내부업무 **{total_int_rows_all:,}건**({total_int_hours_all:,.2f}h / {total_int_amt_all:,}원)"
                     )
                     preview_labels = [
                         f"[{it['target_ym'] or '?'}] {it['filename']} ({it['parsed']['reconciliation']['detail_rows']:,}건)"
