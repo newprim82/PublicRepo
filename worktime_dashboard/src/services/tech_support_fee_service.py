@@ -14,6 +14,7 @@ from ..common.time_utils import get_current_kst_time
 
 KOREAN_WEEKDAYS = ("월", "화", "수", "목", "금", "토", "일")
 INTERNAL_WORK_CATEGORY = "내부업무"
+TECH_SUPPORT_PARSER_VERSION = "2026.12.07-v2"
 
 TECH_SUPPORT_FEE_DDL = """-- 기술지원료 사이트·전담 월간 정산 내역 테이블 (worktime_tech_support_fees)
 CREATE TABLE IF NOT EXISTS public.worktime_tech_support_fees (
@@ -640,7 +641,13 @@ def _parse_internal_worksheet(
             skipped_summary_rows += 1
             continue
 
-        if require_internal_filter and site_norm != INTERNAL_WORK_CATEGORY:
+        sales_dept_val = _safe_str(_cell(row, "sales_dept"))
+        sales_rep_raw_val = _safe_str(_cell(row, "sales_rep_raw"))
+        is_internal_row = (
+            site_norm == INTERNAL_WORK_CATEGORY
+            or ("기술본부" in _norm_header(sales_dept_val) and "내부업" in _norm_header(sales_rep_raw_val))
+        )
+        if require_internal_filter and not is_internal_row:
             continue
 
         author_name = _safe_str(_cell(row, "author_name"))
@@ -763,19 +770,31 @@ def parse_tech_support_excel(
         internal_skipped = 0
 
         if include_internal:
-            norm_sheet_map = {_norm_header(name): name for name in sheet_names}
-            if INTERNAL_WORK_CATEGORY in norm_sheet_map:
-                internal_sheet = norm_sheet_map[INTERNAL_WORK_CATEGORY]
+            def _find_sheet_by_kw(kw: str) -> Optional[str]:
+                for s_name in sheet_names:
+                    if _norm_header(s_name) == kw:
+                        return s_name
+                for s_name in sheet_names:
+                    sn_norm = _norm_header(s_name)
+                    if kw in sn_norm and "요약" not in sn_norm:
+                        return s_name
+                return None
+
+            cand_internal = _find_sheet_by_kw(INTERNAL_WORK_CATEGORY)
+            if cand_internal:
+                internal_sheet = cand_internal
                 internal_source = f"시트: {internal_sheet}"
                 internal_records, internal_skipped = _parse_internal_worksheet(
                     wb[internal_sheet], require_internal_filter=False, fallback_ym=suggested_ym
                 )
-            elif "가공" in norm_sheet_map:
-                internal_sheet = norm_sheet_map["가공"]
-                internal_source = f"시트: {internal_sheet}(내부업무 필터)"
-                internal_records, internal_skipped = _parse_internal_worksheet(
-                    wb[internal_sheet], require_internal_filter=True, fallback_ym=suggested_ym
-                )
+            else:
+                cand_gago = _find_sheet_by_kw("가공")
+                if cand_gago:
+                    internal_sheet = cand_gago
+                    internal_source = f"시트: {internal_sheet}(내부업무 필터)"
+                    internal_records, internal_skipped = _parse_internal_worksheet(
+                        wb[internal_sheet], require_internal_filter=True, fallback_ym=suggested_ym
+                    )
     finally:
         wb.close()
 
@@ -818,6 +837,7 @@ def parse_tech_support_excel(
         "excel_totals": site_excel_totals,
         "jeondam_excel_total": jeondam_excel_total,
         "reconciliation": {
+            "parser_version": TECH_SUPPORT_PARSER_VERSION,
             "detail_rows": len(all_records),
             "site_rows": len(site_records),
             "jeondam_rows": len(jeondam_records),

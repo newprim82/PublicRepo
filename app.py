@@ -1,4 +1,4 @@
-# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 17:40 (Support internal_work DB ingestion & summary display)
+# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 17:45 (Fix parser/report cache invalidation & internal work preview)
 import os
 import sys
 from pathlib import Path

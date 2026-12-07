@@ -409,6 +409,24 @@ class TestTechSupportReport(unittest.TestCase):
         self.assertEqual(parsed2["internal_records"][0]["author_name"], "이순신")
         self.assertEqual(parsed2["internal_records"][0]["adj_total_amount"], 130000)
 
+        # 3) 시트명 변형('가공(최종)') + 'ㅇ1.사이트명(수작업)'이 다르더라도 소속='기술본부' & 영업담당='기술본부(내부업부)' 보조 매칭
+        wb3 = openpyxl.load_workbook(io.BytesIO(_create_site_and_jeondam_workbook_bytes()))
+        ws_gago3 = wb3.create_sheet("가공(최종)")
+        ws_gago3.append(gago_hdr)
+        ws_gago3.append([
+            None, "#30001-1", "김철수", "직접입력값", "기술본부", "기술본부(내부업부)",
+            "박담당", False, "TNC004", "세미나", "기술지원1팀", "대리",
+            "박영수", "J/E", 50000, datetime(2026, 3, 4), "보안 세미나 참석",
+            "3.00", "3.00", "O", 0, "세미나", 150000,
+        ])
+        buf3 = io.BytesIO()
+        wb3.save(buf3)
+        parsed3 = parse_tech_support_excel(buf3.getvalue(), filename="26년_3월_기술지원료.xlsx")
+        self.assertEqual(parsed3["internal_sheet_name"], "가공(최종)")
+        self.assertEqual(parsed3["reconciliation"]["internal_rows"], 1)
+        self.assertEqual(parsed3["internal_records"][0]["author_name"], "박영수")
+        self.assertEqual(parsed3["internal_records"][0]["adj_total_amount"], 150000)
+
     def test_internal_work_report_caches_overachievement_and_task_descriptions(self):
         # 연 B기준 120,000,000 -> 월 초과달성 기준 F6 = 11,000,000
         # 홍길동 1월: 기본매출 10,600,000 (미만) + 내부업무 6h(480,000원) = 합산 11,080,000 -> 달성!

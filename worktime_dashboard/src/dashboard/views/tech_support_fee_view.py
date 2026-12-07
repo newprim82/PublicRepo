@@ -11,6 +11,7 @@ from ...services.team_service import TeamService
 from ...services.tech_support_fee_service import (
     KOREAN_WEEKDAYS,
     TECH_SUPPORT_FEE_DDL,
+    TECH_SUPPORT_PARSER_VERSION,
     build_display_dataframe,
     build_export_filename,
     export_tech_support_excel,
@@ -30,6 +31,9 @@ from ...services.tech_support_report_service import (
 from .cost_estimation_view import render_cost_vault_gateway
 
 
+TSF_CACHE_VERSION = TECH_SUPPORT_PARSER_VERSION
+
+
 @st.cache_data(ttl=120, show_spinner=False)
 def _get_cached_tech_support_fees() -> pd.DataFrame:
     """Supabase 반복 네트워크 조회 방지용 기술지원료 원장 캐시"""
@@ -37,12 +41,13 @@ def _get_cached_tech_support_fees() -> pd.DataFrame:
 
 
 @st.cache_data(show_spinner=False)
-def _cached_parse_site_excel(file_hash: str, file_bytes: bytes, filename: str) -> Dict[str, Any]:
+def _cached_parse_site_excel(parser_ver: str, file_hash: str, file_bytes: bytes, filename: str) -> Dict[str, Any]:
     return parse_tech_support_excel(file_bytes, filename=filename, include_jeondam=True, include_internal=True)
 
 
 @st.cache_data(max_entries=16, show_spinner=False)
 def _cached_author_report(
+    cache_ver: str,
     db_sig: tuple,
     author_name: str,
     year: int,
@@ -63,6 +68,7 @@ def _cached_author_report(
 
 @st.cache_data(max_entries=8, show_spinner=False)
 def _cached_authors_zip(
+    cache_ver: str,
     db_sig: tuple,
     author_names: tuple,
     year: int,
@@ -83,6 +89,7 @@ def _cached_authors_zip(
 
 @st.cache_data(max_entries=12, show_spinner=False)
 def _cached_team_report(
+    cache_ver: str,
     db_sig: tuple,
     team_name: str,
     year: int,
@@ -209,10 +216,13 @@ def _render_report_generator_fragment(df_db: pd.DataFrame, existing_months: List
         if rt and rt != "미지정" and all(normalize_team_key(rt) != normalize_team_key(t) for t in all_teams_cand):
             all_teams_cand.append(rt)
 
+    int_mask = (df_db["fee_category"] == "내부업무") if (not df_db.empty and "fee_category" in df_db.columns) else pd.Series(False, index=df_db.index)
     db_sig = (
         len(df_db),
         int(pd.to_numeric(df_db["adj_total_amount"], errors="coerce").fillna(0).sum()),
         int(round(float(pd.to_numeric(df_db["adj_support_hours"], errors="coerce").fillna(0).sum()) * 100)),
+        int(int_mask.sum()),
+        int(pd.to_numeric(df_db[int_mask]["adj_total_amount"], errors="coerce").fillna(0).sum()) if not df_db.empty else 0,
         tuple(existing_months),
     )
     b_target_int = int(annual_b_target)
@@ -279,7 +289,7 @@ def _render_report_generator_fragment(df_db: pd.DataFrame, existing_months: List
                 if len(sel_rep_authors) == 1 and not picked_teams:
                     target_a = sel_rep_authors[0]
                     rep_bytes = _cached_author_report(
-                        db_sig, target_a, sel_year, period_key, b_target_int,
+                        TSF_CACHE_VERSION, db_sig, target_a, sel_year, period_key, b_target_int,
                     )
                     st.download_button(
                         label=f"📥 {target_a} · {sel_year}년 {p_label} 업적 요약 다운로드",
@@ -292,7 +302,7 @@ def _render_report_generator_fragment(df_db: pd.DataFrame, existing_months: List
                     )
                 else:
                     zip_bytes = _cached_authors_zip(
-                        db_sig, tuple(sel_rep_authors), sel_year, period_key, b_target_int,
+                        TSF_CACHE_VERSION, db_sig, tuple(sel_rep_authors), sel_year, period_key, b_target_int,
                     )
                     if len(picked_teams) == 1 and len(sel_author_tokens) == 1:
                         zip_fname = f"업적요약_{sel_year}년_{p_label}_{picked_teams[0]}_개인별({len(sel_rep_authors)}명).zip"
@@ -352,7 +362,7 @@ def _render_report_generator_fragment(df_db: pd.DataFrame, existing_months: List
                     """, unsafe_allow_html=True)
 
                     team_bytes = _cached_team_report(
-                        db_sig, sel_rep_team, sel_year, period_key, b_target_int,
+                        TSF_CACHE_VERSION, db_sig, sel_rep_team, sel_year, period_key, b_target_int,
                     )
                     clean_team = re.sub(r'[\\/:*?"<>|\s]+', "", sel_rep_team)
                     st.download_button(
@@ -466,6 +476,17 @@ def render_tech_support_fee_view():
         if not df_db.empty and "billing_ym" in df_db.columns
         else []
     )
+    if not df_db.empty and "fee_category" in df_db.columns:
+        cat_counts = df_db["fee_category"].value_counts().to_dict()
+        db_site_cnt = int(cat_counts.get("사이트", 0))
+        db_jd_cnt = int(cat_counts.get("전담", 0))
+        db_int_cnt = int(cat_counts.get("내부업무", 0))
+        st.caption(
+            f"DB 누적 현황: 사이트 **{db_site_cnt:,}건** · 전담 **{db_jd_cnt:,}건** · "
+            f"내부업무 **{db_int_cnt:,}건** · 파서 `{TSF_CACHE_VERSION}`"
+        )
+        if db_int_cnt == 0:
+            st.info("ℹ️ 현재 DB에 `내부업무` 데이터가 **0건**입니다. `[📥 월별 엑셀 업로드 & 저장]` 탭에서 엑셀 파일을 다시 업로드·저장해 주세요.")
 
     tab_query, tab_report, tab_upload = st.tabs([
         "📊 누적 DB 조회 & 내역",
@@ -707,7 +728,9 @@ def render_tech_support_fee_view():
                 file_bytes = uf.getvalue()
                 file_hash = hashlib.md5(file_bytes).hexdigest()
                 try:
-                    parsed = _cached_parse_site_excel(file_hash, file_bytes, uf.name)
+                    parsed = _cached_parse_site_excel(TSF_CACHE_VERSION, file_hash, file_bytes, uf.name)
+                    if parsed.get("reconciliation", {}).get("parser_version") != TSF_CACHE_VERSION:
+                        parsed = parse_tech_support_excel(file_bytes, filename=uf.name, include_jeondam=True, include_internal=True)
                     parsed_items.append({
                         "idx": idx,
                         "filename": uf.name,
@@ -831,13 +854,29 @@ def render_tech_support_fee_view():
                     )
                     sel_preview_item = parsed_items[sel_idx]
 
+                preview_records = sel_preview_item["parsed"]["records"]
+                preview_cat_opts = ["전체"]
+                for cat_k in ("사이트", "전담", "내부업무"):
+                    if any(r.get("fee_category") == cat_k for r in preview_records):
+                        preview_cat_opts.append(cat_k)
+                sel_prev_cat = st.radio(
+                    "미리보기 구분",
+                    options=preview_cat_opts,
+                    horizontal=True,
+                    key=f"tsf_prev_cat_{sel_preview_item['file_hash'][:8]}",
+                )
+                filtered_preview_records = (
+                    preview_records
+                    if sel_prev_cat == "전체"
+                    else [r for r in preview_records if r.get("fee_category") == sel_prev_cat]
+                )
                 preview_df = build_display_dataframe(
-                    pd.DataFrame(sel_preview_item["parsed"]["records"]),
+                    pd.DataFrame(filtered_preview_records),
                     include_billing_ym=False,
                     include_category=True,
                 )
                 st.caption(
-                    f"적재 예정 미리보기 · `{sel_preview_item['filename']}` "
+                    f"적재 예정 미리보기 · `{sel_preview_item['filename']}` [{sel_prev_cat}] "
                     f"(상위 50건 / 전체 {len(preview_df):,}건 · 작업일 뒤 요일 자동 추가)"
                 )
                 st.dataframe(
@@ -891,9 +930,13 @@ def render_tech_support_fee_view():
                             any_local_ok = True
                         total_saved_rows += int(res["saved_count"])
 
+                        recon_item = item["parsed"]["reconciliation"]
                         results_summary.append({
                             "파일명": item["filename"],
                             "귀속연월": ym_val,
+                            "사이트": f"{recon_item.get('site_rows', 0):,}건",
+                            "전담": f"{recon_item.get('jeondam_rows', 0):,}건",
+                            "내부업무": f"{recon_item.get('internal_rows', 0):,}건",
                             "저장건수": f"{res['saved_count']:,}건",
                             "처리결과": status_txt,
                         })
@@ -910,6 +953,9 @@ def render_tech_support_fee_view():
                     if all_sb_ok or (any_local_ok and total_saved_rows > 0):
                         st.session_state["tsf_uploader_nonce"] = uploader_nonce + 1
                         _get_cached_tech_support_fees.clear()
+                        _cached_author_report.clear()
+                        _cached_authors_zip.clear()
+                        _cached_team_report.clear()
 
                     st.session_state["tsf_last_upload_report"] = {
                         "all_supabase_synced": all_sb_ok,
