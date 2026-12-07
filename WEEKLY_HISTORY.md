@@ -130,8 +130,8 @@
 
 <!-- AUTO-WEEKLY-START -->
 ### `2026-W50 (2026-12-07 ~ 12-13)`
-- **작업 요약**: 커밋 19건 (2026-12-07)
-- **버전 업**: `DEPLOY_BUILD_ID=20261207_1530_PERF_OPTIMIZATION` (`ceb7692`), `DEPLOY_BUILD_ID=20261207_1552_WEEKLY_EMAIL_VAULT_AUTO_UNLOCK` (`b125da2`), `DEPLOY_BUILD_ID=20261207_1605_AUTH_COOKIE_V2_BRIDGE` (`7f472e7`)
+- **작업 요약**: 커밋 20건 (2026-12-07)
+- **버전 업**: `DEPLOY_BUILD_ID=20261207_1530_PERF_OPTIMIZATION` (`ceb7692`), `DEPLOY_BUILD_ID=20261207_1552_WEEKLY_EMAIL_VAULT_AUTO_UNLOCK` (`b125da2`), `DEPLOY_BUILD_ID=20261207_1605_AUTH_COOKIE_V2_BRIDGE` (`7f472e7`), `DEPLOY_BUILD_ID=20261207_1745_TECH_SUPPORT_INTERNAL_V2` (`8204307`)
 - **신규 기능**:
   - `2b289c1` feat(docs): add WEEKLY_HISTORY.md weekly archive and GitHub Actions auto-updater (12-07 12:42)
   - `b125da2` feat(security): auto-unlock cost vault before report sync with immediate relock and thread-safe isolation (12-07 15:52)
@@ -146,6 +146,7 @@
   - `7f472e7` fix(auth): persist browser session across F5 refresh via st.html cookie sync and v2 bridge (12-07 16:06)
   - `203aa14` fix: call db_manager.get_hourly_rates in tech support report tab (12-07 17:05)
   - `b3dea56` fix: embed formula cached values via xlsxwriter and remove hourly rate UI input (12-07 17:19)
+  - `8204307` fix: bust stale Streamlit parse/report cache with parser version and expand internal sheet matching (12-07 17:46)
 - **성능·구조 개선**:
   - `ceb7692` perf(dashboard): eliminate redundant reloads & vault HTTP calls, vectorize sync/tagging, and lazy-load views (12-07 15:29)
   - `ae93b01` perf(ui): split author and team report panels, remove empty placeholder, add DB/fragment caching (12-07 17:11)
