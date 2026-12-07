@@ -23,7 +23,6 @@ from ...services.tech_support_report_service import (
     generate_authors_zip_bundle,
     generate_team_achievement_excel,
     normalize_team_key,
-    resolve_worker_hourly_rate,
     resolve_worker_team,
 )
 from .cost_estimation_view import render_cost_vault_gateway
@@ -46,7 +45,6 @@ def _cached_author_report(
     author_name: str,
     year: int,
     period_key: str,
-    hourly_rate_override: int,
     annual_b_target: int,
 ) -> bytes:
     df_db = _get_cached_tech_support_fees()
@@ -57,7 +55,6 @@ def _cached_author_report(
         period_key=period_key,
         team_mappings=TeamService.get_team_mappings(),
         hourly_rates=db_manager.get_hourly_rates(),
-        hourly_rate_override=hourly_rate_override if hourly_rate_override > 0 else None,
         annual_b_target=annual_b_target if annual_b_target > 0 else None,
     )
 
@@ -154,7 +151,6 @@ def _render_report_generator_fragment(df_db: pd.DataFrame, existing_months: List
     """, unsafe_allow_html=True)
 
     team_mappings = TeamService.get_team_mappings()
-    hourly_rates = db_manager.get_hourly_rates()
 
     years_avail = sorted(
         {int(str(ym)[:4]) for ym in existing_months if len(str(ym)) >= 4 and str(ym)[:4].isdigit()},
@@ -226,30 +222,13 @@ def _render_report_generator_fragment(df_db: pd.DataFrame, existing_months: List
         with st.container(border=True):
             st.markdown("##### 👤 작성자 기준 보고서")
             st.caption("1명 선택 시 `[업적요약] + [전체내역]` 엑셀, 2명 이상 선택 시 개인별 파일 ZIP 묶음을 다운로드합니다.")
-            a_col1, a_col2 = st.columns([2.2, 1.3])
-            with a_col1:
-                sel_rep_authors = st.multiselect(
-                    "작성자 선택",
-                    options=valid_authors,
-                    default=[],
-                    placeholder="작성자를 선택하세요",
-                    key="tsf_rep_authors",
-                )
-            with a_col2:
-                default_rate_val = 80000
-                if len(sel_rep_authors) == 1:
-                    sub_one = year_df[year_df["author_name"] == sel_rep_authors[0]]
-                    jt_series = sub_one["job_title"].replace("", pd.NA).dropna() if not sub_one.empty else pd.Series(dtype=str)
-                    jt_one = str(jt_series.iloc[0]) if not jt_series.empty else ""
-                    default_rate_val = resolve_worker_hourly_rate(sub_one, job_title=jt_one, hourly_rates=hourly_rates)
-                rate_override = st.number_input(
-                    "시간당 단가 (원)",
-                    min_value=0,
-                    step=5000,
-                    value=int(default_rate_val),
-                    disabled=(len(sel_rep_authors) != 1),
-                    key="tsf_rep_rate_override",
-                )
+            sel_rep_authors = st.multiselect(
+                "작성자 선택",
+                options=valid_authors,
+                default=[],
+                placeholder="작성자를 선택하세요",
+                key="tsf_rep_authors",
+            )
 
             if not sel_rep_authors:
                 st.info("위에서 작성자를 선택하면 실적 요약과 다운로드 버튼이 나타납니다.")
@@ -281,7 +260,7 @@ def _render_report_generator_fragment(df_db: pd.DataFrame, existing_months: List
                 if len(sel_rep_authors) == 1:
                     target_a = sel_rep_authors[0]
                     rep_bytes = _cached_author_report(
-                        db_sig, target_a, sel_year, period_key, int(rate_override), b_target_int,
+                        db_sig, target_a, sel_year, period_key, b_target_int,
                     )
                     st.download_button(
                         label=f"📥 {target_a} · {sel_year}년 {p_label} 업적 요약 다운로드",

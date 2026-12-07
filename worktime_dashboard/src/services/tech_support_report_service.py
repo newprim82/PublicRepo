@@ -3,10 +3,8 @@ import re
 import zipfile
 from typing import Any, Dict, List, Optional, Tuple
 
-import openpyxl
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from openpyxl.utils import get_column_letter
 import pandas as pd
+import xlsxwriter
 
 
 DEFAULT_JOB_HOURLY_RATES: Dict[str, int] = {
@@ -43,6 +41,11 @@ DETAIL_HEADERS_24 = [
     "건수/단위", "원본합계", "할증요율(전담)", "조정공수(시간)", "확정금액(합계2)",
     "비고/수정사항",
 ]
+
+
+def _excel_round_half_up(value: float) -> int:
+    """Excel ROUND(val, 0)과 동일한 반올림"""
+    return int(value + 0.5) if value >= 0 else -int(-value + 0.5)
 
 
 def normalize_team_key(team_name: str) -> str:
@@ -161,223 +164,58 @@ def _prepare_report_dataframe(
     return df_period, months_in_period, max_loaded_month
 
 
-# ==============================================================================
-# Excel 스타일 팔레트 (첨부 양식 100% 준수)
-# ==============================================================================
-_FONT_NAME = "맑은 고딕"
-_SIDE_THIN = Side(style="thin", color="CBD5E1")
-_SIDE_MED_NAVY = Side(style="medium", color="1F4E79")
-_SIDE_DOTTED = Side(style="dotted", color="94A3B8")
+def _build_formats(wb: xlsxwriter.Workbook) -> Dict[str, Any]:
+    """XlsxWriter 공통 셀 서식 팔레트"""
+    font = "맑은 고딕"
+    base = {"font_name": font, "font_size": 10, "font_color": "#222222", "border": 1, "border_color": "#CBD5E1"}
 
-_BORDER_CELL = Border(left=_SIDE_THIN, right=_SIDE_THIN, top=_SIDE_THIN, bottom=_SIDE_THIN)
-_BORDER_INPUT = Border(
-    left=Side(style="medium", color="D97706"),
-    right=Side(style="medium", color="D97706"),
-    top=Side(style="medium", color="D97706"),
-    bottom=Side(style="medium", color="D97706"),
-)
-_BORDER_SUBTOTAL = Border(
-    left=_SIDE_THIN, right=_SIDE_THIN,
-    top=Side(style="thin", color="1F4E79"),
-    bottom=Side(style="double", color="1F4E79"),
-)
-_BORDER_TOTAL = Border(
-    left=_SIDE_THIN, right=_SIDE_THIN,
-    top=_SIDE_MED_NAVY, bottom=_SIDE_MED_NAVY,
-)
-_BORDER_DOTTED = Border(left=_SIDE_DOTTED, right=_SIDE_DOTTED, top=_SIDE_DOTTED, bottom=_SIDE_DOTTED)
+    def f(extra: Dict[str, Any]) -> Any:
+        merged = dict(base)
+        merged.update(extra)
+        return wb.add_format(merged)
 
-_FILL_NAVY = PatternFill(start_color="1F4E79", end_color="1F4E79", fill_type="solid")
-_FILL_SUBHEADER = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
-_FILL_PARAM_HDR = PatternFill(start_color="E9EDF4", end_color="E9EDF4", fill_type="solid")
-_FILL_SECTION = PatternFill(start_color="EDF2F8", end_color="EDF2F8", fill_type="solid")
-_FILL_WHITE = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
-_FILL_SUBTOTAL = PatternFill(start_color="F2F5F9", end_color="F2F5F9", fill_type="solid")
-_FILL_FORECAST = PatternFill(start_color="FFF9E6", end_color="FFF9E6", fill_type="solid")
-_FILL_INPUT = PatternFill(start_color="FFF2CC", end_color="FFF2CC", fill_type="solid")
-_FILL_MANUAL = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
-
-_FONT_TITLE = Font(name=_FONT_NAME, size=14, bold=True, color="FFFFFF")
-_FONT_SUBTITLE = Font(name=_FONT_NAME, size=10, bold=False, color="1F3864")
-_FONT_PARAM_HDR = Font(name=_FONT_NAME, size=9.5, bold=True, color="1F3864")
-_FONT_SECTION = Font(name=_FONT_NAME, size=10.5, bold=True, color="1F4E79")
-_FONT_TBL_HDR = Font(name=_FONT_NAME, size=10, bold=True, color="FFFFFF")
-_FONT_BODY = Font(name=_FONT_NAME, size=10, bold=False, color="222222")
-_FONT_BODY_BOLD = Font(name=_FONT_NAME, size=10, bold=True, color="1F3864")
-_FONT_TOTAL = Font(name=_FONT_NAME, size=11, bold=True, color="1F4E79")
-_FONT_INPUT = Font(name=_FONT_NAME, size=10.5, bold=True, color="9C0006")
-_FONT_MUTED = Font(name=_FONT_NAME, size=9.5, italic=True, color="475569")
-
-
-def _write_detail_sheet(
-    wb: openpyxl.Workbook,
-    sheet_title: str,
-    df_detail: pd.DataFrame,
-    header_label: str,
-    default_author_info: Optional[Dict[str, Any]] = None,
-) -> int:
-    """[전체내역] 시트 생성 (A~X 24열 + 하단 20행 수동 내부업무 입력 영역). 참조 가능한 끝 행 번호 반환."""
-    ws = wb.create_sheet(sheet_title)
-
-    row_count = len(df_detail) if df_detail is not None else 0
-    manual_rows = 20
-    data_start = 5
-    data_end = max(data_start + row_count + manual_rows + 50, 1000)
-
-    # 1행 타이틀
-    ws.merge_cells("A1:X1")
-    c1 = ws.cell(1, 1, header_label)
-    c1.fill = _FILL_NAVY
-    c1.font = _FONT_TITLE
-    c1.alignment = Alignment(horizontal="left", vertical="center", indent=1)
-    ws.row_dimensions[1].height = 28
-
-    # 2행 안내
-    ws.merge_cells("A2:X2")
-    c2 = ws.cell(
-        2, 1,
-        f"※ 원본 데이터 {row_count:,}건입니다. 추후 연차·교육 등 내부업무 추가 시 맨 아래 연한 점선 행에 "
-        "[정산월(숫자) / 구분='내부업무' / 작업명 / 조정공수(시간)]을 입력하면 요약 시트에 자동 합산됩니다.",
-    )
-    c2.fill = _FILL_SUBHEADER
-    c2.font = _FONT_SUBTITLE
-    c2.alignment = Alignment(horizontal="left", vertical="center", indent=1)
-    ws.row_dimensions[2].height = 21
-
-    # 3행 동적 요약 바
-    ws.cell(3, 1, "전체 요약").font = _FONT_BODY_BOLD
-    ws.cell(3, 2, f'=COUNTA(B{data_start}:B{data_end})&"건"').font = _FONT_BODY_BOLD
-    ws.merge_cells("C3:U3")
-    ws.cell(
-        3, 3,
-        f'="사이트: "&TEXT(SUMIFS(W{data_start}:W{data_end},B{data_start}:B{data_end},"사이트"),"#,##0")&"원  |  "'
-        f'&"전담: "&TEXT(SUMIFS(W{data_start}:W{data_end},B{data_start}:B{data_end},"전담"),"#,##0")&"원  |  "'
-        f'&"내부업무: "&TEXT(SUMIFS(W{data_start}:W{data_end},B{data_start}:B{data_end},"내부업무"),"#,##0")&"원 ("'
-        f'&IF(SUMIFS(V{data_start}:V{data_end},B{data_start}:B{data_end},"내부업무")=INT(SUMIFS(V{data_start}:V{data_end},B{data_start}:B{data_end},"내부업무")),'
-        f'TEXT(SUMIFS(V{data_start}:V{data_end},B{data_start}:B{data_end},"내부업무"),"#,##0"),'
-        f'TEXT(SUMIFS(V{data_start}:V{data_end},B{data_start}:B{data_end},"내부업무"),"#,##0.##"))&"시간)"',
-    ).font = _FONT_BODY_BOLD
-    ws.cell(3, 22, f"=SUM(V{data_start}:V{data_end})").font = _FONT_BODY_BOLD
-    ws.cell(3, 22).number_format = "#,##0.##"
-    ws.cell(3, 23, f"=SUM(W{data_start}:W{data_end})").font = _FONT_BODY_BOLD
-    ws.cell(3, 23).number_format = "#,##0"
-    for c_i in range(1, 25):
-        ws.cell(3, c_i).fill = _FILL_SUBTOTAL
-        ws.cell(3, c_i).border = _BORDER_CELL
-    ws.row_dimensions[3].height = 22
-
-    # 4행 헤더
-    for col_i, h_text in enumerate(DETAIL_HEADERS_24, start=1):
-        cell = ws.cell(4, col_i, h_text)
-        cell.fill = _FILL_NAVY
-        cell.font = _FONT_TBL_HDR
-        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-        cell.border = _BORDER_CELL
-    ws.row_dimensions[4].height = 24
-
-    # 데이터 행 기록
-    cur_row = data_start
-    if df_detail is not None and not df_detail.empty:
-        for _, r in df_detail.iterrows():
-            cat = str(r.get("fee_category") or "사이트").strip()
-            month_num = int(r.get("month_num") or str(r.get("billing_ym", ""))[5:7] or 1)
-            unit_or_cnt: Any = str(r.get("support_unit") or "").strip() if cat == "전담" else int(r.get("task_count") or 0)
-            if cat == "전담" and not unit_or_cnt:
-                unit_or_cnt = int(r.get("task_count") or 1)
-
-            raw_mult = r.get("rate_multiplier")
-            mult_val = float(raw_mult) if raw_mult not in (None, "") and not pd.isna(raw_mult) else None
-
-            end_date_val = str(r.get("end_date") or "").strip()
-            dept_disp = str(r.get("resolved_team") or r.get("author_dept") or "").strip()
-
-            row_vals = [
-                month_num,
-                cat,
-                cat,
-                str(r.get("row_seq") or ""),
-                "",
-                str(r.get("site_name") or ""),
-                str(r.get("sales_dept") or ""),
-                str(r.get("sales_rep") or ""),
-                dept_disp,
-                str(r.get("author_name") or ""),
-                str(r.get("job_title") or ""),
-                str(r.get("grade") or ""),
-                int(round(float(r.get("unit_price") or 0))),
-                str(r.get("support_type") or ""),
-                str(r.get("task_name") or ""),
-                str(r.get("work_date") or ""),
-                end_date_val or None,
-                round(float(r.get("support_hours") or 0.0), 2),
-                unit_or_cnt,
-                int(round(float(r.get("total_amount") or 0))),
-                mult_val,
-                round(float(r.get("adj_support_hours") or 0.0), 2),
-                int(round(float(r.get("adj_total_amount") or 0))),
-                str(r.get("note") or ""),
-            ]
-            for c_i, val in enumerate(row_vals, start=1):
-                cell = ws.cell(cur_row, c_i, val)
-                cell.font = _FONT_BODY
-                cell.border = _BORDER_CELL
-                if c_i in (1, 2, 3, 4, 11, 12, 16, 17, 19):
-                    cell.alignment = Alignment(horizontal="center", vertical="center")
-                elif c_i in (13, 20, 23):
-                    cell.number_format = "#,##0"
-                    cell.alignment = Alignment(horizontal="right", vertical="center")
-                elif c_i in (18, 21, 22):
-                    cell.number_format = "#,##0.##"
-                    cell.alignment = Alignment(horizontal="right", vertical="center")
-                else:
-                    cell.alignment = Alignment(horizontal="left", vertical="center")
-            cur_row += 1
-
-    # 하단 수동 내부업무 입력 영역
-    banner_row = cur_row
-    ws.merge_cells(start_row=banner_row, start_column=1, end_row=banner_row, end_column=24)
-    b_cell = ws.cell(
-        banner_row, 1,
-        "▼ 추후 추가 내부업무(연차·교육·강연 등) 수동 입력 영역 — [정산월(1~12), 구분='내부업무', 작업명, 작업일, 조정공수(시간)] 입력 시 요약 시트 자동 반영",
-    )
-    b_cell.fill = _FILL_FORECAST
-    b_cell.font = _FONT_PARAM_HDR
-    b_cell.alignment = Alignment(horizontal="left", vertical="center", indent=1)
-    ws.row_dimensions[banner_row].height = 20
-
-    def_info = default_author_info or {}
-    for offset in range(1, manual_rows + 1):
-        mr = banner_row + offset
-        ws.cell(mr, 9, def_info.get("team", ""))
-        ws.cell(mr, 10, def_info.get("name", ""))
-        ws.cell(mr, 11, def_info.get("job_title", ""))
-        ws.cell(mr, 12, def_info.get("grade", ""))
-        ws.cell(mr, 13, def_info.get("hourly_rate", 0) or None).number_format = "#,##0"
-        ws.cell(
-            mr, 23,
-            f'=IF(AND(B{mr}<>"",ISNUMBER(V{mr}),ISNUMBER(M{mr})),ROUND(V{mr}*M{mr},0),"")',
-        ).number_format = "#,##0"
-        for c_i in range(1, 25):
-            cell = ws.cell(mr, c_i)
-            cell.fill = _FILL_MANUAL
-            cell.border = _BORDER_DOTTED
-            cell.font = _FONT_BODY
-
-    col_widths = {
-        "A": 8.0, "B": 10.0, "C": 10.0, "D": 10.0, "E": 13.0, "F": 22.0,
-        "G": 15.0, "H": 14.0, "I": 13.0, "J": 10.0, "K": 8.0, "L": 9.0,
-        "M": 11.0, "N": 24.0, "O": 44.0, "P": 13.0, "Q": 13.0, "R": 12.0,
-        "S": 10.0, "T": 13.0, "U": 11.0, "V": 12.0, "W": 15.0, "X": 28.0,
+    return {
+        "title": wb.add_format({"font_name": font, "font_size": 14, "bold": True, "font_color": "#FFFFFF", "bg_color": "#1F4E79", "align": "left", "valign": "vcenter", "indent": 1}),
+        "subtitle": wb.add_format({"font_name": font, "font_size": 10, "font_color": "#1F3864", "bg_color": "#D9E1F2", "align": "left", "valign": "vcenter", "indent": 1}),
+        "param_hdr": f({"font_size": 9.5, "bold": True, "font_color": "#1F3864", "bg_color": "#E9EDF4", "align": "center", "valign": "vcenter"}),
+        "param_val": f({"bold": True, "font_color": "#1F3864", "bg_color": "#FFFFFF", "align": "center", "valign": "vcenter", "num_format": "#,##0"}),
+        "param_input": wb.add_format({"font_name": font, "font_size": 10.5, "bold": True, "font_color": "#9C0006", "bg_color": "#FFF2CC", "border": 2, "border_color": "#D97706", "align": "center", "valign": "vcenter", "num_format": "#,##0"}),
+        "param_muted": f({"font_size": 9.5, "italic": True, "font_color": "#475569", "bg_color": "#FFFFFF", "align": "left", "valign": "vcenter"}),
+        "section": f({"font_size": 10.5, "bold": True, "font_color": "#1F4E79", "bg_color": "#EDF2F8", "align": "left", "valign": "vcenter"}),
+        "tbl_hdr": f({"bold": True, "font_color": "#FFFFFF", "bg_color": "#1F4E79", "align": "center", "valign": "vcenter", "text_wrap": True}),
+        "body": f({"bg_color": "#FFFFFF", "align": "left", "valign": "vcenter"}),
+        "body_center": f({"bg_color": "#FFFFFF", "align": "center", "valign": "vcenter"}),
+        "body_num": f({"bg_color": "#FFFFFF", "align": "right", "valign": "vcenter", "num_format": "#,##0"}),
+        "body_hrs": f({"bg_color": "#FFFFFF", "align": "right", "valign": "vcenter", "num_format": "#,##0.##"}),
+        "body_bold": f({"bold": True, "font_color": "#1F3864", "bg_color": "#F2F5F9", "align": "left", "valign": "vcenter"}),
+        "body_bold_num": f({"bold": True, "font_color": "#1F3864", "bg_color": "#F2F5F9", "align": "right", "valign": "vcenter", "num_format": "#,##0"}),
+        "muted": f({"font_size": 9.5, "italic": True, "font_color": "#475569", "bg_color": "#FFFFFF", "align": "left", "valign": "vcenter"}),
+        "muted_bold": f({"font_size": 9.5, "italic": True, "font_color": "#475569", "bg_color": "#F2F5F9", "align": "left", "valign": "vcenter"}),
+        "sub_center": f({"bold": True, "font_color": "#1F3864", "bg_color": "#F2F5F9", "align": "center", "valign": "vcenter", "top": 1, "top_color": "#1F4E79", "bottom": 6, "bottom_color": "#1F4E79"}),
+        "sub_num": f({"bold": True, "font_color": "#1F3864", "bg_color": "#F2F5F9", "align": "right", "valign": "vcenter", "num_format": "#,##0", "top": 1, "top_color": "#1F4E79", "bottom": 6, "bottom_color": "#1F4E79"}),
+        "sub_hrs": f({"bold": True, "font_color": "#1F3864", "bg_color": "#F2F5F9", "align": "right", "valign": "vcenter", "num_format": "#,##0.##", "top": 1, "top_color": "#1F4E79", "bottom": 6, "bottom_color": "#1F4E79"}),
+        "sub_left": f({"bold": True, "font_color": "#1F3864", "bg_color": "#F2F5F9", "align": "left", "valign": "vcenter", "top": 1, "top_color": "#1F4E79", "bottom": 6, "bottom_color": "#1F4E79"}),
+        "fc_center": f({"bg_color": "#FFF9E6", "align": "center", "valign": "vcenter"}),
+        "fc_num": f({"bg_color": "#FFF9E6", "align": "right", "valign": "vcenter", "num_format": "#,##0"}),
+        "fc_hrs": f({"bg_color": "#FFF9E6", "align": "right", "valign": "vcenter", "num_format": "#,##0.##"}),
+        "fc_left": f({"bg_color": "#FFF9E6", "align": "left", "valign": "vcenter"}),
+        "tot_center": f({"font_size": 11, "bold": True, "font_color": "#1F4E79", "bg_color": "#D9E1F2", "align": "center", "valign": "vcenter", "top": 2, "top_color": "#1F4E79", "bottom": 2, "bottom_color": "#1F4E79"}),
+        "tot_num": f({"font_size": 11, "bold": True, "font_color": "#1F4E79", "bg_color": "#D9E1F2", "align": "right", "valign": "vcenter", "num_format": "#,##0", "top": 2, "top_color": "#1F4E79", "bottom": 2, "bottom_color": "#1F4E79"}),
+        "tot_hrs": f({"font_size": 11, "bold": True, "font_color": "#1F4E79", "bg_color": "#D9E1F2", "align": "right", "valign": "vcenter", "num_format": "#,##0.##", "top": 2, "top_color": "#1F4E79", "bottom": 2, "bottom_color": "#1F4E79"}),
+        "tot_left": f({"font_size": 11, "bold": True, "font_color": "#1F4E79", "bg_color": "#D9E1F2", "align": "left", "valign": "vcenter", "top": 2, "top_color": "#1F4E79", "bottom": 2, "bottom_color": "#1F4E79"}),
+        "tot_pct": f({"bold": True, "font_color": "#1F3864", "bg_color": "#D9E1F2", "align": "right", "valign": "vcenter", "num_format": "0.0%", "top": 2, "top_color": "#1F4E79", "bottom": 2, "bottom_color": "#1F4E79"}),
+        "pct": f({"bg_color": "#FFFFFF", "align": "right", "valign": "vcenter", "num_format": "0.0%"}),
+        "msg": wb.add_format({"font_name": font, "font_size": 10, "font_color": "#222222", "align": "left", "valign": "vcenter"}),
+        "msg_bold": wb.add_format({"font_name": font, "font_size": 10, "bold": True, "font_color": "#1F3864", "align": "left", "valign": "vcenter"}),
+        "det_banner": wb.add_format({"font_name": font, "font_size": 9.5, "bold": True, "font_color": "#1F3864", "bg_color": "#FFF9E6", "align": "left", "valign": "vcenter", "indent": 1}),
+        "manual": wb.add_format({"font_name": font, "font_size": 10, "font_color": "#222222", "bg_color": "#F8FAFC", "border": 4, "border_color": "#94A3B8", "align": "center", "valign": "vcenter"}),
+        "manual_num": wb.add_format({"font_name": font, "font_size": 10, "font_color": "#222222", "bg_color": "#F8FAFC", "border": 4, "border_color": "#94A3B8", "align": "right", "valign": "vcenter", "num_format": "#,##0"}),
     }
-    for col_letter, width in col_widths.items():
-        ws.column_dimensions[col_letter].width = width
-    ws.freeze_panes = "A5"
-
-    return data_end
 
 
-def _write_summary_sheet(
-    wb: openpyxl.Workbook,
+def _write_summary_sheet_xw(
+    wb: xlsxwriter.Workbook,
+    fmt: Dict[str, Any],
     sheet_title: str,
     target_title: str,
     subtitle_line: str,
@@ -390,16 +228,16 @@ def _write_summary_sheet(
     annual_b_target: Optional[int],
     detail_sheet_name: str,
     detail_end_row: int,
+    df_scope: pd.DataFrame,
     author_filter: Optional[str] = None,
     team_members_meta: Optional[List[Dict[str, Any]]] = None,
     note_source_text: str = "",
 ):
-    """[업적요약] 또는 [팀_업적요약] 시트 생성 (전 수식 detail_sheet_name과 연동)"""
-    ws = wb.create_sheet(sheet_title)
+    """[업적요약] 또는 [팀_업적요약] 시트 생성 — 모든 수식에 사전 계산값(value) 동시 기록"""
+    ws = wb.add_worksheet(sheet_title)
     is_annual = (period_key == "annual")
     period_name = PERIOD_LABELS.get(period_key, period_key)
 
-    # 연 단위는 DB 실적 마감 월(max_loaded_month)까지 실적, 이후 잔여 월은 예상. 분기/반기는 확정 실적만 표시.
     if is_annual:
         effective_last_actual = max(1, min(12, max_loaded_month)) if max_loaded_month > 0 else 12
         actual_months = [m for m in months_in_period if m <= effective_last_actual]
@@ -411,6 +249,63 @@ def _write_summary_sheet(
         loaded_in_period = [m for m in months_in_period if m <= max_loaded_month] if max_loaded_month > 0 else months_in_period
         base_month_count = max(1, len(loaded_in_period))
 
+    # Python 사전 집계 (cached value 계산용)
+    df_calc = df_scope.copy() if df_scope is not None else pd.DataFrame()
+    if author_filter and not df_calc.empty:
+        df_calc = df_calc[df_calc["author_name"] == author_filter]
+
+    site_by_m: Dict[int, int] = {m: 0 for m in months_in_period}
+    jd_by_m: Dict[int, int] = {m: 0 for m in months_in_period}
+    if not df_calc.empty:
+        cat_col = df_calc["fee_category"] if "fee_category" in df_calc.columns else pd.Series("사이트", index=df_calc.index)
+        for m in months_in_period:
+            sub_m = df_calc[df_calc["month_num"] == m]
+            if not sub_m.empty:
+                c_sub = cat_col.loc[sub_m.index]
+                site_by_m[m] = int(round(float(pd.to_numeric(sub_m[c_sub == "사이트"]["adj_total_amount"], errors="coerce").fillna(0).sum())))
+                jd_by_m[m] = int(round(float(pd.to_numeric(sub_m[c_sub == "전담"]["adj_total_amount"], errors="coerce").fillna(0).sum())))
+
+    sum_site_actual = sum(site_by_m[m] for m in actual_months)
+    sum_jd_actual = sum(jd_by_m[m] for m in actual_months)
+    sum_base_actual = sum_site_actual + sum_jd_actual
+    avg_monthly = _excel_round_half_up(sum_base_actual / base_month_count) if base_month_count > 0 else 0
+
+    base_by_m: Dict[int, int] = {}
+    for m in actual_months:
+        base_by_m[m] = site_by_m[m] + jd_by_m[m]
+    for m in forecast_months:
+        base_by_m[m] = avg_monthly
+
+    sum_forecast = sum(base_by_m[m] for m in forecast_months)
+    grand_base = sum_base_actual + sum_forecast
+
+    b_val = int(annual_b_target) if annual_b_target and int(annual_b_target) > 0 else None
+    c_val_cache: Any = _excel_round_half_up(b_val * 0.7) if b_val is not None else "-"
+    f6_cache: Any = _excel_round_half_up(b_val / 12.0 * 1.1) if b_val is not None else "기준 미입력"
+
+    ach_status_by_m: Dict[int, str] = {}
+    if isinstance(f6_cache, int):
+        for m in months_in_period:
+            ach_status_by_m[m] = "달성" if base_by_m[m] >= f6_cache else "미달"
+        ach_actual_cnt = sum(1 for m in actual_months if ach_status_by_m[m] == "달성")
+        ach_all_cnt = sum(1 for m in months_in_period if ach_status_by_m[m] == "달성")
+        miss_labels = [f"{m}월" for m in months_in_period if ach_status_by_m[m] == "미달"]
+        h6_cache = f"{ach_all_cnt}회 달성"
+        f6_man = f"{_excel_round_half_up(f6_cache / 10000):,}"
+        if not miss_labels:
+            j6_cache = f"전월 초과 달성 지표 월 {f6_man}만원 {ach_all_cnt}회 달성"
+        else:
+            j6_cache = f"{', '.join(miss_labels)} 제외 초과 달성 지표 월 {f6_man}만원 {ach_all_cnt}회 달성"
+        sub_ach_cache = f"{ach_actual_cnt}회"
+        tot_ach_cache = f"{ach_all_cnt}회"
+    else:
+        for m in months_in_period:
+            ach_status_by_m[m] = "-"
+        h6_cache = "-"
+        j6_cache = "← E6 셀에 연 B기준(원) 입력 시 자동 집계"
+        sub_ach_cache = "-"
+        tot_ach_cache = "-"
+
     ds = detail_sheet_name
     d_end = detail_end_row
     author_cond = f',{ds}!$J$5:$J${d_end},"{author_filter}"' if author_filter else ""
@@ -418,75 +313,39 @@ def _write_summary_sheet(
     def _sumifs(sum_col: str, month_num: int, cat: str) -> str:
         return f'=SUMIFS({ds}!${sum_col}$5:${sum_col}${d_end},{ds}!$A$5:$A${d_end},{month_num},{ds}!$B$5:$B${d_end},"{cat}"{author_cond})'
 
-    # 열 너비 & A열 여백
+    # 열 너비 설정
     col_widths = {"A": 2.5, "B": 22.0, "C": 17.0, "D": 15.0, "E": 17.0, "F": 14.0, "G": 17.0, "H": 17.0, "I": 12.0, "J": 46.0}
     for col_l, w in col_widths.items():
-        ws.column_dimensions[col_l].width = w
+        col_0 = ord(col_l) - ord("A")
+        ws.set_column(col_0, col_0, w)
 
-    # R2: 대제목 / R3: 부제목
-    ws.merge_cells("B2:J2")
-    ws["B2"] = target_title
-    ws["B2"].fill = _FILL_NAVY
-    ws["B2"].font = _FONT_TITLE
-    ws["B2"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
-    ws.row_dimensions[2].height = 30
+    # 1-based 행 번호 헬퍼 (작성 시 -1 처리)
+    ws.merge_range("B2:J2", target_title, fmt["title"])
+    ws.set_row(1, 30)
+    ws.merge_range("B3:J3", subtitle_line, fmt["subtitle"])
+    ws.set_row(2, 22)
 
-    ws.merge_cells("B3:J3")
-    ws["B3"] = subtitle_line
-    ws["B3"].fill = _FILL_SUBHEADER
-    ws["B3"].font = _FONT_SUBTITLE
-    ws["B3"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
-    ws.row_dimensions[3].height = 22
-
-    # R5~R6: 파라미터 블록
+    # R5~R6 파라미터 블록 (row index 4, 5)
     param_headers = [
         (2, "시간당 단가 (원)"), (3, "월평균 기준월수"), (4, "연 C등급 기준 (70%)"),
-        (5, "연 B등급 기준 (입력)"), (6, "월 초과달성 지표 (110%)"),
-        (8, "초과달성 횟수"), (10, "S등급 초과달성 기준 (월 110% × 10회)"),
+        (5, "연 B등급 기준 (입력)"),
     ]
-    ws.merge_cells("F5:G5")
-    ws.merge_cells("H5:I5")
-    for col_i, txt in param_headers:
-        ws.cell(5, col_i, txt).font = _FONT_PARAM_HDR
-    for col_i in range(2, 11):
-        c = ws.cell(5, col_i)
-        c.fill = _FILL_PARAM_HDR
-        c.border = _BORDER_CELL
-        c.alignment = Alignment(horizontal="center", vertical="center")
-    ws.row_dimensions[5].height = 22
+    for ci, txt in param_headers:
+        ws.write(4, ci - 1, txt, fmt["param_hdr"])
+    ws.merge_range("F5:G5", "월 초과달성 지표 (110%)", fmt["param_hdr"])
+    ws.merge_range("H5:I5", "초과달성 횟수", fmt["param_hdr"])
+    ws.write(4, 9, "S등급 초과달성 기준 (월 110% × 10회)", fmt["param_hdr"])
+    ws.set_row(4, 22)
 
-    ws.merge_cells("F6:G6")
-    ws.merge_cells("H6:I6")
-    ws["B6"] = hourly_rate
-    ws["B6"].number_format = "#,##0"
-    ws["C6"] = base_month_count
-    ws["C6"].number_format = "#,##0"
-    ws["D6"] = '=IF(ISNUMBER(E6),ROUND(E6*0.7,0),"-")'
-    ws["D6"].number_format = "#,##0"
-    ws["E6"] = int(annual_b_target) if annual_b_target and int(annual_b_target) > 0 else None
-    ws["E6"].number_format = "#,##0"
-    ws["F6"] = '=IF(ISNUMBER(E6),ROUND(E6/12*1.1,0),"기준 미입력")'
-    ws["F6"].number_format = "#,##0"
+    ws.write(5, 1, hourly_rate, fmt["param_val"])
+    ws.write(5, 2, base_month_count, fmt["param_val"])
+    ws.write_formula(5, 3, '=IF(ISNUMBER(E6),ROUND(E6*0.7,0),"-")', fmt["param_val"], c_val_cache)
+    ws.write(5, 4, b_val, fmt["param_input"])
+    ws.merge_range("F6:G6", "", fmt["param_val"])
+    ws.write_formula(5, 5, '=IF(ISNUMBER(E6),ROUND(E6/12*1.1,0),"기준 미입력")', fmt["param_val"], f6_cache)
 
-    for col_i in range(2, 11):
-        c = ws.cell(6, col_i)
-        c.border = _BORDER_CELL
-        c.font = _FONT_BODY_BOLD
-        c.alignment = Alignment(horizontal="center", vertical="center")
-        c.fill = _FILL_WHITE
-    ws["E6"].fill = _FILL_INPUT
-    ws["E6"].font = _FONT_INPUT
-    ws["E6"].border = _BORDER_INPUT
-    ws.row_dimensions[6].height = 24
-
-    # 월별 상세표가 배치될 행 번호를 사전 계산해 R8~R19 요약 블록과 R6 수식을 정확히 연결
-    # 상단 요약 블록 높이 결정 (연간+예상월 있으면 R8..R19 사용, 없으면 R8..R12 사용)
     has_forecast = bool(forecast_months)
-    if has_forecast:
-        tbl_header_banner_row = 21
-    else:
-        tbl_header_banner_row = 14
-
+    tbl_header_banner_row = 21 if has_forecast else 14
     tbl_hdr_row = tbl_header_banner_row + 1
     actual_start_row = tbl_hdr_row + 1
     actual_end_row = actual_start_row + len(actual_months) - 1
@@ -505,169 +364,147 @@ def _write_summary_sheet(
     else:
         forecast_start_row = -1
         forecast_end_row = -1
-        r_total = r_subtotal  # 분기/반기: 소계 자체가 기간 합계
+        r_total = r_subtotal
         month_row_map = {m: actual_start_row + i for i, m in enumerate(actual_months)}
         ach_count_expr = f'COUNTIF(I{actual_start_row}:I{actual_end_row},"달성")'
         miss_count_expr = f'COUNTIF(I{actual_start_row}:I{actual_end_row},"미달")'
 
     miss_parts = "&".join(f'IF(I{month_row_map[m]}="미달","{m}월 ","")' for m in months_in_period)
-    ws["H6"] = f'=IF(ISNUMBER(F6),{ach_count_expr}&"회 달성","-")'
-    ws["J6"] = (
+    ws.merge_range("H6:I6", "", fmt["param_val"])
+    ws.write_formula(5, 7, f'=IF(ISNUMBER(F6),{ach_count_expr}&"회 달성","-")', fmt["param_val"], h6_cache)
+    j6_formula = (
         f'=IF(ISNUMBER(F6),'
         f'IF({miss_count_expr}=0,"전월 초과 달성 지표 월 "&TEXT(F6/10000,"#,##0")&"만원 "&{ach_count_expr}&"회 달성",'
         f'SUBSTITUTE(TRIM({miss_parts})," ",", ")&" 제외 초과 달성 지표 월 "&TEXT(F6/10000,"#,##0")&"만원 "&{ach_count_expr}&"회 달성"),'
         f'"← E6 셀에 연 B기준(원) 입력 시 자동 집계")'
     )
-    ws["J6"].font = _FONT_MUTED
-    ws["J6"].alignment = Alignment(horizontal="left", vertical="center")
+    ws.write_formula(5, 9, j6_formula, fmt["param_muted"], j6_cache)
+    ws.set_row(5, 24)
 
-    # 상단 실적 요약 블록 (R8~)
-    actual_span_txt = (
-        f"{actual_months[0]}~{actual_months[-1]}월"
-        if len(actual_months) > 1
-        else f"{actual_months[0]}월"
-    )
-    period_span_txt = (
-        f"{months_in_period[0]}~{months_in_period[-1]}월"
-        if len(months_in_period) > 1
-        else f"{months_in_period[0]}월"
-    )
+    actual_span_txt = f"{actual_months[0]}~{actual_months[-1]}월" if len(actual_months) > 1 else f"{actual_months[0]}월"
+    period_span_txt = f"{months_in_period[0]}~{months_in_period[-1]}월" if len(months_in_period) > 1 else f"{months_in_period[0]}월"
 
-    def _style_section_bar(row_idx: int, text: str):
-        ws.merge_cells(start_row=row_idx, start_column=2, end_row=row_idx, end_column=10)
-        c = ws.cell(row_idx, 2, text)
-        c.fill = _FILL_SECTION
-        c.font = _FONT_SECTION
-        c.alignment = Alignment(horizontal="left", vertical="center")
-        for ci in range(2, 11):
-            ws.cell(row_idx, ci).fill = _FILL_SECTION
-            ws.cell(row_idx, ci).border = _BORDER_CELL
-        ws.row_dimensions[row_idx].height = 22
+    def _style_section_bar(row_1: int, text: str):
+        ws.merge_range(row_1 - 1, 1, row_1 - 1, 9, text, fmt["section"])
+        ws.set_row(row_1 - 1, 22)
 
-    def _write_kv_row(row_idx: int, label: str, formula: str, note_formula: str, bold: bool = False):
-        ws.merge_cells(start_row=row_idx, start_column=4, end_row=row_idx, end_column=10)
-        ws.cell(row_idx, 2, label).font = _FONT_BODY_BOLD if bold else _FONT_BODY
-        c_val = ws.cell(row_idx, 3, formula)
-        c_val.font = _FONT_BODY_BOLD if bold else _FONT_BODY
-        c_val.number_format = "#,##0"
-        c_val.alignment = Alignment(horizontal="right", vertical="center")
-        ws.cell(row_idx, 4, note_formula).font = _FONT_MUTED
-        for ci in range(2, 11):
-            ws.cell(row_idx, ci).border = _BORDER_CELL
-            ws.cell(row_idx, ci).fill = _FILL_SUBTOTAL if bold else _FILL_WHITE
-        ws.row_dimensions[row_idx].height = 20
+    def _write_kv_row(row_1: int, label: str, formula: str, val_cache: Any, note_val_or_formula: str, note_cache: Any = None, bold: bool = False):
+        r0 = row_1 - 1
+        ws.write(r0, 1, label, fmt["body_bold"] if bold else fmt["body"])
+        ws.write_formula(r0, 2, formula, fmt["body_bold_num"] if bold else fmt["body_num"], val_cache)
+        ws.merge_range(r0, 3, r0, 9, "", fmt["muted_bold"] if bold else fmt["muted"])
+        if isinstance(note_val_or_formula, str) and note_val_or_formula.startswith("="):
+            ws.write_formula(r0, 3, note_val_or_formula, fmt["muted_bold"] if bold else fmt["muted"], note_cache)
+        else:
+            ws.write(r0, 3, note_val_or_formula, fmt["muted_bold"] if bold else fmt["muted"])
+        ws.set_row(r0, 20)
 
     _style_section_bar(8, f"■ {actual_span_txt} 실적 합계" if has_forecast else f"■ {year}년 {period_name}({period_span_txt}) 확정 실적 합계")
     _write_kv_row(
-        9, "• 기존 매출 합계", f"=E{r_subtotal}",
+        9, "• 기존 매출 합계", f"=E{r_subtotal}", sum_base_actual,
         f'="월평균 "&TEXT(ROUND(C9/$C$6,0),"#,##0")&"원 (사이트 "&TEXT(C{r_subtotal},"#,##0")&"원 + 전담 "&TEXT(D{r_subtotal},"#,##0")&"원)"',
+        f"월평균 {avg_monthly:,}원 (사이트 {sum_site_actual:,}원 + 전담 {sum_jd_actual:,}원)",
     )
     _write_kv_row(
-        10, "• 내부업무 환산액", f"=G{r_subtotal}",
+        10, "• 내부업무 환산액", f"=G{r_subtotal}", 0,
         f'="총 "&IF(F{r_subtotal}=INT(F{r_subtotal}),TEXT(F{r_subtotal},"#,##0"),TEXT(F{r_subtotal},"#,##0.##"))&"시간 × "&TEXT($B$6,"#,##0")&"원"',
+        f"총 0시간 × {hourly_rate:,}원",
     )
-    _write_kv_row(11, f"• {actual_span_txt} 합산 업적", "=C9+C10", "기존 매출 합계 + 내부업무 환산액", bold=True)
+    _write_kv_row(11, f"• {actual_span_txt} 합산 업적", "=C9+C10", sum_base_actual, "기존 매출 합계 + 내부업무 환산액", bold=True)
 
     if has_forecast:
         f_span_txt = f"{forecast_months[0]}~{forecast_months[-1]}월" if len(forecast_months) > 1 else f"{forecast_months[0]}월"
         _style_section_bar(12, f"■ {f_span_txt} 예상 실적 ({actual_span_txt} 월평균 기준)")
-        # 잔여 월이 여러 개인 경우에도 상단 요약에는 대표 첫/마지막 예상 월 및 합계 표시 (행 절약을 위해 R13..R15 고정 스타일)
         if len(forecast_months) == 2:
-            _write_kv_row(13, f"• {forecast_months[0]}월 예상 매출", f"=E{forecast_start_row}", '=$C$6&"개월 월평균 기준"')
-            _write_kv_row(14, f"• {forecast_months[1]}월 예상 매출", f"=E{forecast_end_row}", '=$C$6&"개월 월평균 기준"')
-            _write_kv_row(15, f"• {f_span_txt} 예상 합계", "=C13+C14", f"{forecast_months[0]}월 예상 매출 + {forecast_months[1]}월 예상 매출", bold=True)
+            _write_kv_row(13, f"• {forecast_months[0]}월 예상 매출", f"=E{forecast_start_row}", avg_monthly, '=$C$6&"개월 월평균 기준"', f"{base_month_count}개월 월평균 기준")
+            _write_kv_row(14, f"• {forecast_months[1]}월 예상 매출", f"=E{forecast_end_row}", avg_monthly, '=$C$6&"개월 월평균 기준"', f"{base_month_count}개월 월평균 기준")
+            _write_kv_row(15, f"• {f_span_txt} 예상 합계", "=C13+C14", sum_forecast, f"{forecast_months[0]}월 예상 매출 + {forecast_months[1]}월 예상 매출", bold=True)
         else:
-            _write_kv_row(13, f"• 월별 예상 매출 (평균)", f"=E{forecast_start_row}", '=$C$6&"개월 월평균 기준"')
-            _write_kv_row(14, f"• 예상 적용 개월수", f"{len(forecast_months)}", f"{f_span_txt} ({len(forecast_months)}개월)")
-            ws.cell(14, 3).number_format = "#,##0"
-            _write_kv_row(15, f"• {f_span_txt} 예상 합계", f"=SUM(E{forecast_start_row}:E{forecast_end_row})", "잔여 월 예상 매출 합계", bold=True)
+            _write_kv_row(13, "• 월별 예상 매출 (평균)", f"=E{forecast_start_row}", avg_monthly, '=$C$6&"개월 월평균 기준"', f"{base_month_count}개월 월평균 기준")
+            r14_0 = 13
+            ws.write(r14_0, 1, "• 예상 적용 개월수", fmt["body"])
+            ws.write(r14_0, 2, len(forecast_months), fmt["body_num"])
+            ws.merge_range(r14_0, 3, r14_0, 9, f"{f_span_txt} ({len(forecast_months)}개월)", fmt["muted"])
+            ws.set_row(r14_0, 20)
+            _write_kv_row(15, f"• {f_span_txt} 예상 합계", f"=SUM(E{forecast_start_row}:E{forecast_end_row})", sum_forecast, "잔여 월 예상 매출 합계", bold=True)
 
         _style_section_bar(16, f"■ 1~12월 {period_name} 총 합산")
-        _write_kv_row(17, "• 기존/예상 매출 총합", "=C9+C15", f"{actual_span_txt} 기존 매출 + {f_span_txt} 예상 합계")
-        _write_kv_row(18, "• 내부업무 환산 총합", f"=G{r_total}", f'="총 "&IF(F{r_total}=INT(F{r_total}),TEXT(F{r_total},"#,##0"),TEXT(F{r_total},"#,##0.##"))&"시간"')
-        _write_kv_row(19, "• 연간 총 업적 합계", "=C17+C18", "연간 기존/예상 매출 총합 + 내부업무 환산 총합", bold=True)
+        _write_kv_row(17, "• 기존/예상 매출 총합", "=C9+C15", grand_base, f"{actual_span_txt} 기존 매출 + {f_span_txt} 예상 합계")
+        _write_kv_row(18, "• 내부업무 환산 총합", f"=G{r_total}", 0, f'="총 "&IF(F{r_total}=INT(F{r_total}),TEXT(F{r_total},"#,##0"),TEXT(F{r_total},"#,##0.##"))&"시간"', "총 0시간")
+        _write_kv_row(19, "• 연간 총 업적 합계", "=C17+C18", grand_base, "연간 기존/예상 매출 총합 + 내부업무 환산 총합", bold=True)
 
     # 월별 상세 요약표
     _style_section_bar(tbl_header_banner_row, f"■ [월별 상세 요약표 ({period_span_txt}, {ds} 시트 자동 연동)]")
     tbl_cols = ["구분(월)", "기본매출(사이트)", "기본매출(전담)", "기본매출 소계", "내부업무(H)", "내부업무 환산액", "합산 업적", "초과달성", "내부업무 주요 내역"]
     for idx_c, h_txt in enumerate(tbl_cols, start=2):
-        c = ws.cell(tbl_hdr_row, idx_c, h_txt)
-        c.fill = _FILL_NAVY
-        c.font = _FONT_TBL_HDR
-        c.alignment = Alignment(horizontal="center", vertical="center")
-        c.border = _BORDER_CELL
-    ws.row_dimensions[tbl_hdr_row].height = 24
+        ws.write(tbl_hdr_row - 1, idx_c - 1, h_txt, fmt["tbl_hdr"])
+    ws.set_row(tbl_hdr_row - 1, 24)
 
     for i, m in enumerate(actual_months):
         r = actual_start_row + i
-        ws.cell(r, 2, f"{m}월").alignment = Alignment(horizontal="center", vertical="center")
-        ws.cell(r, 3, _sumifs("W", m, "사이트")).number_format = "#,##0"
-        ws.cell(r, 4, _sumifs("W", m, "전담")).number_format = "#,##0"
-        ws.cell(r, 5, f"=C{r}+D{r}").number_format = "#,##0"
-        ws.cell(r, 6, _sumifs("V", m, "내부업무")).number_format = "#,##0.##"
-        ws.cell(r, 7, _sumifs("W", m, "내부업무")).number_format = "#,##0"
-        ws.cell(r, 8, f"=E{r}+G{r}").number_format = "#,##0"
-        ws.cell(r, 9, f'=IF(NOT(ISNUMBER($F$6)),"-",IF(H{r}>=$F$6,"달성","미달"))').alignment = Alignment(horizontal="center", vertical="center")
-        ws.cell(r, 10, "-")
-        for ci in range(2, 11):
-            ws.cell(r, ci).border = _BORDER_CELL
-            ws.cell(r, ci).fill = _FILL_WHITE
-            if ci not in (2, 9):
-                ws.cell(r, ci).font = _FONT_BODY
-            else:
-                ws.cell(r, ci).font = _FONT_BODY
-        ws.row_dimensions[r].height = 20
+        r0 = r - 1
+        ws.write(r0, 1, f"{m}월", fmt["body_center"])
+        ws.write_formula(r0, 2, _sumifs("W", m, "사이트"), fmt["body_num"], site_by_m[m])
+        ws.write_formula(r0, 3, _sumifs("W", m, "전담"), fmt["body_num"], jd_by_m[m])
+        ws.write_formula(r0, 4, f"=C{r}+D{r}", fmt["body_num"], base_by_m[m])
+        ws.write_formula(r0, 5, _sumifs("V", m, "내부업무"), fmt["body_hrs"], 0)
+        ws.write_formula(r0, 6, _sumifs("W", m, "내부업무"), fmt["body_num"], 0)
+        ws.write_formula(r0, 7, f"=E{r}+G{r}", fmt["body_num"], base_by_m[m])
+        ws.write_formula(r0, 8, f'=IF(NOT(ISNUMBER($F$6)),"-",IF(H{r}>=$F$6,"달성","미달"))', fmt["body_center"], ach_status_by_m[m])
+        ws.write(r0, 9, "-", fmt["body"])
+        ws.set_row(r0, 20)
 
     # 실적 소계(또는 분기/반기 합계) 행
     sub_label = f"{actual_span_txt} 실적 소계" if has_forecast else f"{period_name} ({period_span_txt}) 합계"
-    ws.cell(r_subtotal, 2, sub_label).alignment = Alignment(horizontal="center", vertical="center")
-    ws.cell(r_subtotal, 3, f"=SUM(C{actual_start_row}:C{actual_end_row})").number_format = "#,##0"
-    ws.cell(r_subtotal, 4, f"=SUM(D{actual_start_row}:D{actual_end_row})").number_format = "#,##0"
-    ws.cell(r_subtotal, 5, f"=SUM(E{actual_start_row}:E{actual_end_row})").number_format = "#,##0"
-    ws.cell(r_subtotal, 6, f"=SUM(F{actual_start_row}:F{actual_end_row})").number_format = "#,##0.##"
-    ws.cell(r_subtotal, 7, f"=SUM(G{actual_start_row}:G{actual_end_row})").number_format = "#,##0"
-    ws.cell(r_subtotal, 8, f"=SUM(H{actual_start_row}:H{actual_end_row})").number_format = "#,##0"
-    ws.cell(r_subtotal, 9, f'=IF(ISNUMBER($F$6),COUNTIF(I{actual_start_row}:I{actual_end_row},"달성")&"회","-")').alignment = Alignment(horizontal="center", vertical="center")
-    ws.cell(r_subtotal, 10, f'="월평균 기본매출: "&TEXT(ROUND(E{r_subtotal}/$C$6,0),"#,##0")&"원 ("&$C$6&"개월 기준)"')
-    for ci in range(2, 11):
-        ws.cell(r_subtotal, ci).fill = _FILL_SUBTOTAL
-        ws.cell(r_subtotal, ci).font = _FONT_BODY_BOLD
-        ws.cell(r_subtotal, ci).border = _BORDER_SUBTOTAL if has_forecast else _BORDER_TOTAL
-    ws.row_dimensions[r_subtotal].height = 22
+    sub_r0 = r_subtotal - 1
+    sub_center_fmt = fmt["sub_center"] if has_forecast else fmt["tot_center"]
+    sub_num_fmt = fmt["sub_num"] if has_forecast else fmt["tot_num"]
+    sub_hrs_fmt = fmt["sub_hrs"] if has_forecast else fmt["tot_hrs"]
+    sub_left_fmt = fmt["sub_left"] if has_forecast else fmt["tot_left"]
 
-    # 연간 예상 행 + 연간 총 합계 행
+    ws.write(sub_r0, 1, sub_label, sub_center_fmt)
+    ws.write_formula(sub_r0, 2, f"=SUM(C{actual_start_row}:C{actual_end_row})", sub_num_fmt, sum_site_actual)
+    ws.write_formula(sub_r0, 3, f"=SUM(D{actual_start_row}:D{actual_end_row})", sub_num_fmt, sum_jd_actual)
+    ws.write_formula(sub_r0, 4, f"=SUM(E{actual_start_row}:E{actual_end_row})", sub_num_fmt, sum_base_actual)
+    ws.write_formula(sub_r0, 5, f"=SUM(F{actual_start_row}:F{actual_end_row})", sub_hrs_fmt, 0)
+    ws.write_formula(sub_r0, 6, f"=SUM(G{actual_start_row}:G{actual_end_row})", sub_num_fmt, 0)
+    ws.write_formula(sub_r0, 7, f"=SUM(H{actual_start_row}:H{actual_end_row})", sub_num_fmt, sum_base_actual)
+    ws.write_formula(sub_r0, 8, f'=IF(ISNUMBER($F$6),COUNTIF(I{actual_start_row}:I{actual_end_row},"달성")&"회","-")', sub_center_fmt, sub_ach_cache)
+    ws.write_formula(
+        sub_r0, 9,
+        f'="월평균 기본매출: "&TEXT(ROUND(E{r_subtotal}/$C$6,0),"#,##0")&"원 ("&$C$6&"개월 기준)"',
+        sub_left_fmt,
+        f"월평균 기본매출: {avg_monthly:,}원 ({base_month_count}개월 기준)",
+    )
+    ws.set_row(sub_r0, 22)
+
     if has_forecast:
+        f_span_txt = f"{forecast_months[0]}~{forecast_months[-1]}월" if len(forecast_months) > 1 else f"{forecast_months[0]}월"
         for i, m in enumerate(forecast_months):
             r = forecast_start_row + i
-            ws.cell(r, 2, f"{m}월 (예상)").alignment = Alignment(horizontal="center", vertical="center")
-            ws.cell(r, 3, "-").alignment = Alignment(horizontal="center", vertical="center")
-            ws.cell(r, 4, "-").alignment = Alignment(horizontal="center", vertical="center")
-            ws.cell(r, 5, f"=ROUND($E${r_subtotal}/$C$6,0)").number_format = "#,##0"
-            ws.cell(r, 6, _sumifs("V", m, "내부업무")).number_format = "#,##0.##"
-            ws.cell(r, 7, _sumifs("W", m, "내부업무")).number_format = "#,##0"
-            ws.cell(r, 8, f"=E{r}+G{r}").number_format = "#,##0"
-            ws.cell(r, 9, f'=IF(NOT(ISNUMBER($F$6)),"-",IF(H{r}>=$F$6,"달성","미달"))').alignment = Alignment(horizontal="center", vertical="center")
-            ws.cell(r, 10, '=$C$6&"개월 월평균 예상매출 적용"')
-            for ci in range(2, 11):
-                ws.cell(r, ci).fill = _FILL_FORECAST
-                ws.cell(r, ci).font = _FONT_BODY
-                ws.cell(r, ci).border = _BORDER_CELL
-            ws.row_dimensions[r].height = 20
+            r0 = r - 1
+            ws.write(r0, 1, f"{m}월 (예상)", fmt["fc_center"])
+            ws.write(r0, 2, "-", fmt["fc_center"])
+            ws.write(r0, 3, "-", fmt["fc_center"])
+            ws.write_formula(r0, 4, f"=ROUND($E${r_subtotal}/$C$6,0)", fmt["fc_num"], avg_monthly)
+            ws.write_formula(r0, 5, _sumifs("V", m, "내부업무"), fmt["fc_hrs"], 0)
+            ws.write_formula(r0, 6, _sumifs("W", m, "내부업무"), fmt["fc_num"], 0)
+            ws.write_formula(r0, 7, f"=E{r}+G{r}", fmt["fc_num"], avg_monthly)
+            ws.write_formula(r0, 8, f'=IF(NOT(ISNUMBER($F$6)),"-",IF(H{r}>=$F$6,"달성","미달"))', fmt["fc_center"], ach_status_by_m[m])
+            ws.write_formula(r0, 9, '=$C$6&"개월 월평균 예상매출 적용"', fmt["fc_left"], f"{base_month_count}개월 월평균 예상매출 적용")
+            ws.set_row(r0, 20)
 
-        ws.cell(r_total, 2, "1~12월 연간 합계").alignment = Alignment(horizontal="center", vertical="center")
-        ws.cell(r_total, 3, f"=C{r_subtotal}").number_format = "#,##0"
-        ws.cell(r_total, 4, f"=D{r_subtotal}").number_format = "#,##0"
-        ws.cell(r_total, 5, f"=E{r_subtotal}+SUM(E{forecast_start_row}:E{forecast_end_row})").number_format = "#,##0"
-        ws.cell(r_total, 6, f"=F{r_subtotal}+SUM(F{forecast_start_row}:F{forecast_end_row})").number_format = "#,##0.##"
-        ws.cell(r_total, 7, f"=G{r_subtotal}+SUM(G{forecast_start_row}:G{forecast_end_row})").number_format = "#,##0"
-        ws.cell(r_total, 8, f"=E{r_total}+G{r_total}").number_format = "#,##0"
-        ws.cell(r_total, 9, f'=IF(ISNUMBER($F$6),{ach_count_expr}&"회","-")').alignment = Alignment(horizontal="center", vertical="center")
-        ws.cell(r_total, 10, f"연간 총 업적 ({actual_span_txt} 실적 + {f_span_txt} 예상 + 내부업무)")
-        for ci in range(2, 11):
-            ws.cell(r_total, ci).fill = _FILL_SUBHEADER
-            ws.cell(r_total, ci).font = _FONT_TOTAL
-            ws.cell(r_total, ci).border = _BORDER_TOTAL
-        ws.row_dimensions[r_total].height = 24
+        tot_r0 = r_total - 1
+        ws.write(tot_r0, 1, "1~12월 연간 합계", fmt["tot_center"])
+        ws.write_formula(tot_r0, 2, f"=C{r_subtotal}", fmt["tot_num"], sum_site_actual)
+        ws.write_formula(tot_r0, 3, f"=D{r_subtotal}", fmt["tot_num"], sum_jd_actual)
+        ws.write_formula(tot_r0, 4, f"=E{r_subtotal}+SUM(E{forecast_start_row}:E{forecast_end_row})", fmt["tot_num"], grand_base)
+        ws.write_formula(tot_r0, 5, f"=F{r_subtotal}+SUM(F{forecast_start_row}:F{forecast_end_row})", fmt["tot_hrs"], 0)
+        ws.write_formula(tot_r0, 6, f"=G{r_subtotal}+SUM(G{forecast_start_row}:G{forecast_end_row})", fmt["tot_num"], 0)
+        ws.write_formula(tot_r0, 7, f"=E{r_total}+G{r_total}", fmt["tot_num"], grand_base)
+        ws.write_formula(tot_r0, 8, f'=IF(ISNUMBER($F$6),{ach_count_expr}&"회","-")', fmt["tot_center"], tot_ach_cache)
+        ws.write(tot_r0, 9, f"연간 총 업적 ({actual_span_txt} 실적 + {f_span_txt} 예상 + 내부업무)", fmt["tot_left"])
+        ws.set_row(tot_r0, 24)
 
     cur_r = r_total + 2
 
@@ -677,50 +514,59 @@ def _write_summary_sheet(
         cur_r += 1
         member_hdrs = ["팀원명", "직급", "사이트 매출", "전담 매출", "기본매출 합계", "내부업무(H)", "내부업무 환산액", "합산 업적", "팀 내 비중(%)"]
         for idx_c, h_txt in enumerate(member_hdrs, start=2):
-            c = ws.cell(cur_r, idx_c, h_txt)
-            c.fill = _FILL_NAVY
-            c.font = _FONT_TBL_HDR
-            c.alignment = Alignment(horizontal="center", vertical="center")
-            c.border = _BORDER_CELL
-        ws.row_dimensions[cur_r].height = 23
+            ws.write(cur_r - 1, idx_c - 1, h_txt, fmt["tbl_hdr"])
+        ws.set_row(cur_r - 1, 23)
         m_start = cur_r + 1
+        m_end = m_start + len(team_members_meta) - 1
+        m_sum_row = m_end + 1
+
+        team_site_tot = 0
+        team_jd_tot = 0
+        member_calcs: List[Tuple[int, int, int]] = []
+        for member in team_members_meta:
+            m_name = member["name"]
+            if not df_calc.empty:
+                sub_w = df_calc[df_calc["author_name"] == m_name]
+                cat_w = sub_w["fee_category"] if "fee_category" in sub_w.columns else pd.Series("사이트", index=sub_w.index)
+                ms = int(round(float(pd.to_numeric(sub_w[cat_w == "사이트"]["adj_total_amount"], errors="coerce").fillna(0).sum())))
+                mj = int(round(float(pd.to_numeric(sub_w[cat_w == "전담"]["adj_total_amount"], errors="coerce").fillna(0).sum())))
+            else:
+                ms, mj = 0, 0
+            mb = ms + mj
+            team_site_tot += ms
+            team_jd_tot += mj
+            member_calcs.append((ms, mj, mb))
+        team_grand_tot = team_site_tot + team_jd_tot
 
         for m_idx, member in enumerate(team_members_meta):
             mr = m_start + m_idx
+            mr0 = mr - 1
             m_name = member["name"]
-            m_title = member.get("job_title", "")
-            ws.cell(mr, 2, m_name).alignment = Alignment(horizontal="center", vertical="center")
-            ws.cell(mr, 3, m_title).alignment = Alignment(horizontal="center", vertical="center")
-            ws.cell(mr, 4, f'=SUMIFS({ds}!$W$5:$W${d_end},{ds}!$J$5:$J${d_end},"{m_name}",{ds}!$B$5:$B${d_end},"사이트")').number_format = "#,##0"
-            ws.cell(mr, 5, f'=SUMIFS({ds}!$W$5:$W${d_end},{ds}!$J$5:$J${d_end},"{m_name}",{ds}!$B$5:$B${d_end},"전담")').number_format = "#,##0"
-            ws.cell(mr, 6, f"=D{mr}+E{mr}").number_format = "#,##0"
-            ws.cell(mr, 7, f'=SUMIFS({ds}!$V$5:$V${d_end},{ds}!$J$5:$J${d_end},"{m_name}",{ds}!$B$5:$B${d_end},"내부업무")').number_format = "#,##0.##"
-            ws.cell(mr, 8, f'=SUMIFS({ds}!$W$5:$W${d_end},{ds}!$J$5:$J${d_end},"{m_name}",{ds}!$B$5:$B${d_end},"내부업무")').number_format = "#,##0"
-            ws.cell(mr, 9, f"=F{mr}+H{mr}").number_format = "#,##0"
-            for ci in range(2, 11):
-                ws.cell(mr, ci).border = _BORDER_CELL
-                ws.cell(mr, ci).fill = _FILL_WHITE
-                ws.cell(mr, ci).font = _FONT_BODY
-            ws.row_dimensions[mr].height = 20
+            ms, mj, mb = member_calcs[m_idx]
+            share_val = (mb / team_grand_tot) if team_grand_tot > 0 else 0.0
 
-        m_end = m_start + len(team_members_meta) - 1
-        m_sum_row = m_end + 1
-        for mr in range(m_start, m_end + 1):
-            ws.cell(mr, 10, f"=IF($I${m_sum_row}>0,I{mr}/$I${m_sum_row},0)").number_format = "0.0%"
-            ws.cell(mr, 10).alignment = Alignment(horizontal="right", vertical="center")
+            ws.write(mr0, 1, m_name, fmt["body_center"])
+            ws.write(mr0, 2, member.get("job_title", ""), fmt["body_center"])
+            ws.write_formula(mr0, 3, f'=SUMIFS({ds}!$W$5:$W${d_end},{ds}!$J$5:$J${d_end},"{m_name}",{ds}!$B$5:$B${d_end},"사이트")', fmt["body_num"], ms)
+            ws.write_formula(mr0, 4, f'=SUMIFS({ds}!$W$5:$W${d_end},{ds}!$J$5:$J${d_end},"{m_name}",{ds}!$B$5:$B${d_end},"전담")', fmt["body_num"], mj)
+            ws.write_formula(mr0, 5, f"=D{mr}+E{mr}", fmt["body_num"], mb)
+            ws.write_formula(mr0, 6, f'=SUMIFS({ds}!$V$5:$V${d_end},{ds}!$J$5:$J${d_end},"{m_name}",{ds}!$B$5:$B${d_end},"내부업무")', fmt["body_hrs"], 0)
+            ws.write_formula(mr0, 7, f'=SUMIFS({ds}!$W$5:$W${d_end},{ds}!$J$5:$J${d_end},"{m_name}",{ds}!$B$5:$B${d_end},"내부업무")', fmt["body_num"], 0)
+            ws.write_formula(mr0, 8, f"=F{mr}+H{mr}", fmt["body_num"], mb)
+            ws.write_formula(mr0, 9, f"=IF($I${m_sum_row}>0,I{mr}/$I${m_sum_row},0)", fmt["pct"], share_val)
+            ws.set_row(mr0, 20)
 
-        ws.cell(m_sum_row, 2, f"팀 합계 ({len(team_members_meta)}명)").alignment = Alignment(horizontal="center", vertical="center")
-        ws.cell(m_sum_row, 3, "-").alignment = Alignment(horizontal="center", vertical="center")
-        for ci, fmt in ((4, "#,##0"), (5, "#,##0"), (6, "#,##0"), (7, "#,##0.##"), (8, "#,##0"), (9, "#,##0")):
-            col_l = get_column_letter(ci)
-            ws.cell(m_sum_row, ci, f"=SUM({col_l}{m_start}:{col_l}{m_end})").number_format = fmt
-        ws.cell(m_sum_row, 10, f"=SUM(J{m_start}:J{m_end})").number_format = "0.0%"
-        ws.cell(m_sum_row, 10).alignment = Alignment(horizontal="right", vertical="center")
-        for ci in range(2, 11):
-            ws.cell(m_sum_row, ci).fill = _FILL_SUBHEADER
-            ws.cell(m_sum_row, ci).font = _FONT_BODY_BOLD
-            ws.cell(m_sum_row, ci).border = _BORDER_TOTAL
-        ws.row_dimensions[m_sum_row].height = 22
+        msum0 = m_sum_row - 1
+        ws.write(msum0, 1, f"팀 합계 ({len(team_members_meta)}명)", fmt["tot_center"])
+        ws.write(msum0, 2, "-", fmt["tot_center"])
+        ws.write_formula(msum0, 3, f"=SUM(D{m_start}:D{m_end})", fmt["tot_num"], team_site_tot)
+        ws.write_formula(msum0, 4, f"=SUM(E{m_start}:E{m_end})", fmt["tot_num"], team_jd_tot)
+        ws.write_formula(msum0, 5, f"=SUM(F{m_start}:F{m_end})", fmt["tot_num"], team_grand_tot)
+        ws.write_formula(msum0, 6, f"=SUM(G{m_start}:G{m_end})", fmt["tot_hrs"], 0)
+        ws.write_formula(msum0, 7, f"=SUM(H{m_start}:H{m_end})", fmt["tot_num"], 0)
+        ws.write_formula(msum0, 8, f"=SUM(I{m_start}:I{m_end})", fmt["tot_num"], team_grand_tot)
+        ws.write_formula(msum0, 9, f"=SUM(J{m_start}:J{m_end})", fmt["tot_pct"], 1.0 if team_grand_tot > 0 else 0.0)
+        ws.set_row(msum0, 22)
         cur_r = m_sum_row + 2
 
     # 직급별 평가 기준 및 참고 사항
@@ -730,50 +576,74 @@ def _write_summary_sheet(
     r_crit3 = cur_r + 3
     r_crit4 = cur_r + 4
 
-    for rr in (r_crit1, r_crit2, r_crit3, r_crit4):
-        ws.merge_cells(start_row=rr, start_column=3, end_row=rr, end_column=10)
-        for ci in range(2, 11):
-            ws.cell(rr, ci).border = _BORDER_CELL
-            ws.cell(rr, ci).fill = _FILL_WHITE
-        ws.row_dimensions[rr].height = 21
+    if b_val is not None and isinstance(c_val_cache, int) and isinstance(f6_cache, int):
+        crit1_cache = (
+            f"{subject_label}: {_excel_round_half_up(c_val_cache/10000):,}미만(D)/"
+            f"{_excel_round_half_up(c_val_cache/10000):,}(C)/{_excel_round_half_up(b_val/10000):,}(B)  "
+            f"[초과 달성 지표 : 월 {_excel_round_half_up(f6_cache/10000):,}만원]"
+        )
+    else:
+        crit1_cache = f"{subject_label} 기준 미입력 — 상단 E6 셀에 연 B기준 금액(원) 입력 시 D/C/B 및 월 초과 달성 지표가 자동 표시됩니다."
 
-    ws.cell(r_crit1, 2, "달성 기준").font = _FONT_BODY_BOLD
-    ws.cell(
-        r_crit1, 3,
+    for rr in (r_crit1, r_crit2, r_crit3, r_crit4):
+        ws.merge_range(rr - 1, 2, rr - 1, 9, "", fmt["body"])
+        ws.set_row(rr - 1, 21)
+
+    ws.write(r_crit1 - 1, 1, "달성 기준", fmt["body_bold"])
+    ws.write_formula(
+        r_crit1 - 1, 2,
         f'=IF(ISNUMBER($E$6),"{subject_label}: "&TEXT($D$6/10000,"#,##0")&"미만(D)/"&TEXT($D$6/10000,"#,##0")&"(C)/"&TEXT($E$6/10000,"#,##0")&"(B)  [초과 달성 지표 : 월 "&TEXT($F$6/10000,"#,##0")&"만원]",'
         f'"{subject_label} 기준 미입력 — 상단 E6 셀에 연 B기준 금액(원) 입력 시 D/C/B 및 월 초과 달성 지표가 자동 표시됩니다.")',
-    ).font = _FONT_BODY
-    ws.cell(r_crit2, 2, "S등급 초과달성 기준").font = _FONT_BODY_BOLD
-    ws.cell(r_crit2, 3, "S: [초과 달성 기준 — 직급별 달성 금액 110% 초과 달성 10회]").font = _FONT_BODY
-    ws.cell(r_crit3, 2, "초과 달성 현황").font = _FONT_BODY_BOLD
-    ws.cell(r_crit3, 3, "=J6").font = _FONT_BODY_BOLD
-    ws.cell(r_crit4, 2, "데이터 기준 / 비고").font = _FONT_BODY_BOLD
-    ws.cell(
-        r_crit4, 3,
+        fmt["body"], crit1_cache,
+    )
+    ws.write(r_crit2 - 1, 1, "S등급 초과달성 기준", fmt["body_bold"])
+    ws.write(r_crit2 - 1, 2, "S: [초과 달성 기준 — 직급별 달성 금액 110% 초과 달성 10회]", fmt["body"])
+    ws.write(r_crit3 - 1, 1, "초과 달성 현황", fmt["body_bold"])
+    ws.write_formula(r_crit3 - 1, 2, "=J6", fmt["body_bold"], j6_cache)
+    ws.write(r_crit4 - 1, 1, "데이터 기준 / 비고", fmt["body_bold"])
+    ws.write(
+        r_crit4 - 1, 2,
         note_source_text or f"• 원본 출처: DB 적재 {year}년 {period_span_txt} 기술지원료(사이트 + 전담) 기준  • 연차·교육 등 내부업무는 [{ds}] 하단에 추가 입력 시 자동 합산",
-    ).font = _FONT_MUTED
+        fmt["muted"],
+    )
 
-    # 하단 메신저/보고용 텍스트 서식 상세 요약
+    # 하단 메신저/보고용 텍스트 서식 상세 요약 (모든 TEXT 수식에 사전 포맷 문자열 cache 기록)
     cur_r = r_crit4 + 2
     _style_section_bar(cur_r, "■ [이미지 서식 상세 요약 (메신저/보고용 — 수식 자동 연동)]")
     cur_r += 1
 
-    def _msg_line(row_idx: int, text_or_formula: Any, bold: bool = False):
-        ws.merge_cells(start_row=row_idx, start_column=2, end_row=row_idx, end_column=10)
-        c = ws.cell(row_idx, 2, text_or_formula)
-        c.font = _FONT_BODY_BOLD if bold else _FONT_BODY
-        c.alignment = Alignment(horizontal="left", vertical="center")
-        ws.row_dimensions[row_idx].height = 19
+    def _msg_line(row_1: int, text_or_formula: str, cache_val: Any = None, bold: bool = False):
+        r0 = row_1 - 1
+        cell_fmt = fmt["msg_bold"] if bold else fmt["msg"]
+        ws.merge_range(r0, 1, r0, 9, "", cell_fmt)
+        if text_or_formula.startswith("="):
+            ws.write_formula(r0, 1, text_or_formula, cell_fmt, cache_val)
+        else:
+            ws.write(r0, 1, text_or_formula, cell_fmt)
+        ws.set_row(r0, 19)
 
     _msg_line(cur_r, target_title, bold=True)
     cur_r += 2
     _msg_line(cur_r, f"■ {actual_span_txt} 실적 합계", bold=True)
     cur_r += 1
-    _msg_line(cur_r, '="• 기존 매출 합계: "&TEXT(C9,"#,##0")&"원 (월평균 "&TEXT(ROUND(C9/$C$6,0),"#,##0")&"원)"')
+    _msg_line(
+        cur_r,
+        '="• 기존 매출 합계: "&TEXT(C9,"#,##0")&"원 (월평균 "&TEXT(ROUND(C9/$C$6,0),"#,##0")&"원)"',
+        f"• 기존 매출 합계: {sum_base_actual:,}원 (월평균 {avg_monthly:,}원)",
+    )
     cur_r += 1
-    _msg_line(cur_r, f'="• 내부업무 환산액: "&TEXT(C10,"#,##0")&"원 (총 "&IF(F{r_subtotal}=INT(F{r_subtotal}),TEXT(F{r_subtotal},"#,##0"),TEXT(F{r_subtotal},"#,##0.##"))&"시간 × "&TEXT($B$6,"#,##0")&"원)"')
+    _msg_line(
+        cur_r,
+        f'="• 내부업무 환산액: "&TEXT(C10,"#,##0")&"원 (총 "&IF(F{r_subtotal}=INT(F{r_subtotal}),TEXT(F{r_subtotal},"#,##0"),TEXT(F{r_subtotal},"#,##0.##"))&"시간 × "&TEXT($B$6,"#,##0")&"원)"',
+        f"• 내부업무 환산액: 0원 (총 0시간 × {hourly_rate:,}원)",
+    )
     cur_r += 1
-    _msg_line(cur_r, f'="• {actual_span_txt} 합산 업적: "&TEXT(C11,"#,##0")&"원"', bold=True)
+    _msg_line(
+        cur_r,
+        f'="• {actual_span_txt} 합산 업적: "&TEXT(C11,"#,##0")&"원"',
+        f"• {actual_span_txt} 합산 업적: {sum_base_actual:,}원",
+        bold=True,
+    )
     cur_r += 2
 
     if has_forecast:
@@ -782,18 +652,27 @@ def _write_summary_sheet(
         cur_r += 1
         for m in forecast_months:
             mr = month_row_map[m]
-            _msg_line(cur_r, f'="• {m}월 예상 매출: "&TEXT(E{mr},"#,##0")&"원"')
+            _msg_line(cur_r, f'="• {m}월 예상 매출: "&TEXT(E{mr},"#,##0")&"원"', f"• {m}월 예상 매출: {avg_monthly:,}원")
             cur_r += 1
-        _msg_line(cur_r, f'="• {f_span_txt} 예상 합계: "&TEXT(C15,"#,##0")&"원"', bold=True)
+        _msg_line(
+            cur_r,
+            f'="• {f_span_txt} 예상 합계: "&TEXT(C15,"#,##0")&"원"',
+            f"• {f_span_txt} 예상 합계: {sum_forecast:,}원",
+            bold=True,
+        )
         cur_r += 2
 
         _msg_line(cur_r, f"■ 1~12월 {period_name} 총 합산", bold=True)
         cur_r += 1
-        _msg_line(cur_r, '="• 기존/예상 매출 총합: "&TEXT(C17,"#,##0")&"원"')
+        _msg_line(cur_r, '="• 기존/예상 매출 총합: "&TEXT(C17,"#,##0")&"원"', f"• 기존/예상 매출 총합: {grand_base:,}원")
         cur_r += 1
-        _msg_line(cur_r, f'="• 내부업무 환산 총합: "&TEXT(C18,"#,##0")&"원 ("&IF(F{r_total}=INT(F{r_total}),TEXT(F{r_total},"#,##0"),TEXT(F{r_total},"#,##0.##"))&"시간)"')
+        _msg_line(
+            cur_r,
+            f'="• 내부업무 환산 총합: "&TEXT(C18,"#,##0")&"원 ("&IF(F{r_total}=INT(F{r_total}),TEXT(F{r_total},"#,##0"),TEXT(F{r_total},"#,##0.##"))&"시간)"',
+            "• 내부업무 환산 총합: 0원 (0시간)",
+        )
         cur_r += 1
-        _msg_line(cur_r, '="• 연간 총 업적 합계: "&TEXT(C19,"#,##0")&"원"', bold=True)
+        _msg_line(cur_r, '="• 연간 총 업적 합계: "&TEXT(C19,"#,##0")&"원"', f"• 연간 총 업적 합계: {grand_base:,}원", bold=True)
         cur_r += 2
 
     _msg_line(cur_r, "[월별 상세 내역 (매출 / 내부업무 구분)]", bold=True)
@@ -804,14 +683,159 @@ def _write_summary_sheet(
         m_title = f"{m}월 (예상)" if is_fc else f"{m}월"
         m_rev_label = "예상매출" if is_fc else "기본매출"
         m_rev_suffix = f" ({actual_span_txt} 평균)" if is_fc else ""
-        _msg_line(cur_r, f'="[{m_title}] 합산 업적: "&TEXT(H{mr},"#,##0")&"원"', bold=True)
-        _msg_line(cur_r + 1, f'="• {m_rev_label}: "&TEXT(E{mr},"#,##0")&"원{m_rev_suffix}"')
-        _msg_line(cur_r + 2, f'="• 내부업무: "&TEXT(G{mr},"#,##0")&"원 (총 "&IF(F{mr}=INT(F{mr}),TEXT(F{mr},"#,##0"),TEXT(F{mr},"#,##0.##"))&"시간)"')
+        m_amt = base_by_m[m]
+        _msg_line(cur_r, f'="[{m_title}] 합산 업적: "&TEXT(H{mr},"#,##0")&"원"', f"[{m_title}] 합산 업적: {m_amt:,}원", bold=True)
+        _msg_line(cur_r + 1, f'="• {m_rev_label}: "&TEXT(E{mr},"#,##0")&"원{m_rev_suffix}"', f"• {m_rev_label}: {m_amt:,}원{m_rev_suffix}")
+        _msg_line(cur_r + 2, f'="• 내부업무: "&TEXT(G{mr},"#,##0")&"원 (총 "&IF(F{mr}=INT(F{mr}),TEXT(F{mr},"#,##0"),TEXT(F{mr},"#,##0.##"))&"시간)"', "• 내부업무: 0원 (총 0시간)")
         cur_r += 4
 
-    _msg_line(cur_r, f"=C{r_crit1}")
-    _msg_line(cur_r + 1, f"=C{r_crit2}")
-    _msg_line(cur_r + 2, f"=C{r_crit3}", bold=True)
+    _msg_line(cur_r, f"=C{r_crit1}", crit1_cache)
+    _msg_line(cur_r + 1, f"=C{r_crit2}", "S: [초과 달성 기준 — 직급별 달성 금액 110% 초과 달성 10회]")
+    _msg_line(cur_r + 2, f"=C{r_crit3}", j6_cache, bold=True)
+
+
+def _write_detail_sheet_xw(
+    wb: xlsxwriter.Workbook,
+    fmt: Dict[str, Any],
+    sheet_title: str,
+    df_detail: pd.DataFrame,
+    header_label: str,
+    detail_end_row: int,
+    default_author_info: Optional[Dict[str, Any]] = None,
+):
+    """[전체내역] 시트 생성 (A~X 24열 + 하단 20행 수동 내부업무 입력 영역)"""
+    ws = wb.add_worksheet(sheet_title)
+
+    row_count = len(df_detail) if df_detail is not None else 0
+    manual_rows = 20
+    data_start = 5
+    data_end = detail_end_row
+
+    # 3행 요약 사전 계산
+    site_sum = 0
+    jd_sum = 0
+    adj_h_sum = 0.0
+    adj_amt_sum = 0
+    if df_detail is not None and not df_detail.empty:
+        cat_col = df_detail["fee_category"] if "fee_category" in df_detail.columns else pd.Series("사이트", index=df_detail.index)
+        site_sum = int(round(float(pd.to_numeric(df_detail[cat_col == "사이트"]["adj_total_amount"], errors="coerce").fillna(0).sum())))
+        jd_sum = int(round(float(pd.to_numeric(df_detail[cat_col == "전담"]["adj_total_amount"], errors="coerce").fillna(0).sum())))
+        adj_h_sum = round(float(pd.to_numeric(df_detail["adj_support_hours"], errors="coerce").fillna(0).sum()), 2)
+        adj_amt_sum = int(round(float(pd.to_numeric(df_detail["adj_total_amount"], errors="coerce").fillna(0).sum())))
+
+    ws.merge_range("A1:X1", header_label, fmt["title"])
+    ws.set_row(0, 28)
+
+    ws.merge_range(
+        "A2:X2",
+        f"※ 원본 데이터 {row_count:,}건입니다. 추후 연차·교육 등 내부업무 추가 시 맨 아래 연한 점선 행에 "
+        "[정산월(숫자) / 구분='내부업무' / 작업명 / 조정공수(시간)]을 입력하면 요약 시트에 자동 합산됩니다.",
+        fmt["subtitle"],
+    )
+    ws.set_row(1, 21)
+
+    ws.write(2, 0, "전체 요약", fmt["body_bold"])
+    ws.write_formula(2, 1, f'=COUNTA(B{data_start}:B{data_end})&"건"', fmt["body_bold"], f"{row_count:,}건")
+    ws.merge_range("C3:U3", "", fmt["body_bold"])
+    ws.write_formula(
+        2, 2,
+        f'="사이트: "&TEXT(SUMIFS(W{data_start}:W{data_end},B{data_start}:B{data_end},"사이트"),"#,##0")&"원  |  "'
+        f'&"전담: "&TEXT(SUMIFS(W{data_start}:W{data_end},B{data_start}:B{data_end},"전담"),"#,##0")&"원  |  "'
+        f'&"내부업무: "&TEXT(SUMIFS(W{data_start}:W{data_end},B{data_start}:B{data_end},"내부업무"),"#,##0")&"원 ("'
+        f'&IF(SUMIFS(V{data_start}:V{data_end},B{data_start}:B{data_end},"내부업무")=INT(SUMIFS(V{data_start}:V{data_end},B{data_start}:B{data_end},"내부업무")),'
+        f'TEXT(SUMIFS(V{data_start}:V{data_end},B{data_start}:B{data_end},"내부업무"),"#,##0"),'
+        f'TEXT(SUMIFS(V{data_start}:V{data_end},B{data_start}:B{data_end},"내부업무"),"#,##0.##"))&"시간)"',
+        fmt["body_bold"],
+        f"사이트: {site_sum:,}원  |  전담: {jd_sum:,}원  |  내부업무: 0원 (0시간)",
+    )
+    ws.write_formula(2, 21, f"=SUM(V{data_start}:V{data_end})", fmt["sub_hrs"], adj_h_sum)
+    ws.write_formula(2, 22, f"=SUM(W{data_start}:W{data_end})", fmt["sub_num"], adj_amt_sum)
+    ws.write(2, 23, "", fmt["body_bold"])
+    ws.set_row(2, 22)
+
+    for col_i, h_text in enumerate(DETAIL_HEADERS_24):
+        ws.write(3, col_i, h_text, fmt["tbl_hdr"])
+    ws.set_row(3, 24)
+
+    cur_row = data_start
+    if df_detail is not None and not df_detail.empty:
+        for _, r in df_detail.iterrows():
+            r0 = cur_row - 1
+            cat = str(r.get("fee_category") or "사이트").strip()
+            month_num = int(r.get("month_num") or str(r.get("billing_ym", ""))[5:7] or 1)
+            unit_or_cnt: Any = str(r.get("support_unit") or "").strip() if cat == "전담" else int(r.get("task_count") or 0)
+            if cat == "전담" and not unit_or_cnt:
+                unit_or_cnt = int(r.get("task_count") or 1)
+
+            raw_mult = r.get("rate_multiplier")
+            mult_val = float(raw_mult) if raw_mult not in (None, "") and not pd.isna(raw_mult) else None
+            end_date_val = str(r.get("end_date") or "").strip() or None
+            dept_disp = str(r.get("resolved_team") or r.get("author_dept") or "").strip()
+
+            row_vals = [
+                month_num, cat, cat, str(r.get("row_seq") or ""), "",
+                str(r.get("site_name") or ""), str(r.get("sales_dept") or ""), str(r.get("sales_rep") or ""),
+                dept_disp, str(r.get("author_name") or ""), str(r.get("job_title") or ""), str(r.get("grade") or ""),
+                int(round(float(r.get("unit_price") or 0))),
+                str(r.get("support_type") or ""), str(r.get("task_name") or ""),
+                str(r.get("work_date") or ""), end_date_val,
+                round(float(r.get("support_hours") or 0.0), 2),
+                unit_or_cnt,
+                int(round(float(r.get("total_amount") or 0))),
+                mult_val,
+                round(float(r.get("adj_support_hours") or 0.0), 2),
+                int(round(float(r.get("adj_total_amount") or 0))),
+                str(r.get("note") or ""),
+            ]
+            for c_0, val in enumerate(row_vals):
+                c_1 = c_0 + 1
+                if c_1 in (1, 2, 3, 4, 11, 12, 16, 17, 19):
+                    ws.write(r0, c_0, val, fmt["body_center"])
+                elif c_1 in (13, 20, 23):
+                    ws.write(r0, c_0, val, fmt["body_num"])
+                elif c_1 in (18, 21, 22):
+                    ws.write(r0, c_0, val, fmt["body_hrs"])
+                else:
+                    ws.write(r0, c_0, val, fmt["body"])
+            cur_row += 1
+
+    # 하단 수동 내부업무 입력 영역
+    b0 = cur_row - 1
+    ws.merge_range(
+        b0, 0, b0, 23,
+        "▼ 추후 추가 내부업무(연차·교육·강연 등) 수동 입력 영역 — [정산월(1~12), 구분='내부업무', 작업명, 작업일, 조정공수(시간)] 입력 시 요약 시트 자동 반영",
+        fmt["det_banner"],
+    )
+    ws.set_row(b0, 20)
+
+    def_info = default_author_info or {}
+    def_rate = def_info.get("hourly_rate", 0) or None
+    for offset in range(1, manual_rows + 1):
+        mr = cur_row + offset
+        mr0 = mr - 1
+        for c_0 in range(24):
+            ws.write(mr0, c_0, None, fmt["manual"])
+        ws.write(mr0, 8, def_info.get("team", ""), fmt["manual"])
+        ws.write(mr0, 9, def_info.get("name", ""), fmt["manual"])
+        ws.write(mr0, 10, def_info.get("job_title", ""), fmt["manual"])
+        ws.write(mr0, 11, def_info.get("grade", ""), fmt["manual"])
+        ws.write(mr0, 12, def_rate, fmt["manual_num"])
+        ws.write_formula(
+            mr0, 22,
+            f'=IF(AND(B{mr}<>"",ISNUMBER(V{mr}),ISNUMBER(M{mr})),ROUND(V{mr}*M{mr},0),"")',
+            fmt["manual_num"], "",
+        )
+
+    col_widths = {
+        "A": 8.0, "B": 10.0, "C": 10.0, "D": 10.0, "E": 13.0, "F": 22.0,
+        "G": 15.0, "H": 14.0, "I": 13.0, "J": 10.0, "K": 8.0, "L": 9.0,
+        "M": 11.0, "N": 24.0, "O": 44.0, "P": 13.0, "Q": 13.0, "R": 12.0,
+        "S": 10.0, "T": 13.0, "U": 11.0, "V": 12.0, "W": 15.0, "X": 28.0,
+    }
+    for col_l, width in col_widths.items():
+        col_0 = ord(col_l) - ord("A")
+        ws.set_column(col_0, col_0, width)
+    ws.freeze_panes(4, 0)
 
 
 def generate_author_achievement_excel(
@@ -833,14 +857,15 @@ def generate_author_achievement_excel(
         author_name=author_name,
     )
 
-    # 소속/직급/등급/단가 메타 추출
     resolved_team = resolve_worker_team(
         author_name,
         str(df_period["author_dept"].iloc[0]) if not df_period.empty else "",
         team_mappings,
     )
-    job_title = str(df_period["job_title"].replace("", pd.NA).dropna().iloc[0]) if (not df_period.empty and not df_period["job_title"].replace("", pd.NA).dropna().empty) else ""
-    grade = str(df_period["grade"].replace("", pd.NA).dropna().iloc[0]) if (not df_period.empty and not df_period["grade"].replace("", pd.NA).dropna().empty) else ""
+    jt_s = df_period["job_title"].replace("", pd.NA).dropna() if not df_period.empty else pd.Series(dtype=str)
+    gr_s = df_period["grade"].replace("", pd.NA).dropna() if not df_period.empty else pd.Series(dtype=str)
+    job_title = str(jt_s.iloc[0]) if not jt_s.empty else ""
+    grade = str(gr_s.iloc[0]) if not gr_s.empty else ""
     hourly_rate = int(hourly_rate_override) if hourly_rate_override and int(hourly_rate_override) > 0 else resolve_worker_hourly_rate(
         df_period, job_title=job_title, hourly_rates=hourly_rates
     )
@@ -849,26 +874,17 @@ def generate_author_achievement_excel(
     span_txt = f"{months_in_period[0]}~{min(max_loaded_month, months_in_period[-1]) if (period_key == 'annual' and max_loaded_month > 0) else months_in_period[-1]}월"
     display_person = f"{author_name} {job_title}".strip()
 
-    wb = openpyxl.Workbook()
-    wb.remove(wb.active)
+    detail_end_row = max(5 + len(df_period) + 20 + 50, 1000)
 
-    # 전체내역 시트를 먼저 만들어 end_row를 구한 뒤 순서를 [업적요약, 전체내역]으로 배치
-    detail_end_row = _write_detail_sheet(
-        wb=wb,
-        sheet_title="전체내역",
-        df_detail=df_period,
-        header_label=f"[전체 지원 내역] — {display_person} ({resolved_team} / {year}년 {span_txt})",
-        default_author_info={
-            "team": resolved_team,
-            "name": author_name,
-            "job_title": job_title,
-            "grade": grade,
-            "hourly_rate": hourly_rate,
-        },
-    )
+    buf = io.BytesIO()
+    wb = xlsxwriter.Workbook(buf, {"in_memory": True})
+    wb.set_calc_mode("auto")
+    fmt = _build_formats(wb)
 
-    _write_summary_sheet(
+    # 1. [업적요약] 시트 먼저 작성 (수식 + 계산값 동시 저장)
+    _write_summary_sheet_xw(
         wb=wb,
+        fmt=fmt,
         sheet_title="업적요약",
         target_title=f"[{period_name} 매출 및 내부업무 업적 요약] — {display_person}",
         subtitle_line=f"소속: {resolved_team}  |  등급: {grade or '-'}  |  시간당 단가: {hourly_rate:,}원  |  집계 기준: {year}년 {span_txt} ({period_name})",
@@ -881,14 +897,28 @@ def generate_author_achievement_excel(
         annual_b_target=annual_b_target,
         detail_sheet_name="전체내역",
         detail_end_row=detail_end_row,
+        df_scope=df_period,
         author_filter=None,
     )
 
-    # 시트 순서: [업적요약, 전체내역]
-    wb._sheets = [wb["업적요약"], wb["전체내역"]]
+    # 2. [전체내역] 시트 작성
+    _write_detail_sheet_xw(
+        wb=wb,
+        fmt=fmt,
+        sheet_title="전체내역",
+        df_detail=df_period,
+        header_label=f"[전체 지원 내역] — {display_person} ({resolved_team} / {year}년 {span_txt})",
+        detail_end_row=detail_end_row,
+        default_author_info={
+            "team": resolved_team,
+            "name": author_name,
+            "job_title": job_title,
+            "grade": grade,
+            "hourly_rate": hourly_rate,
+        },
+    )
 
-    buf = io.BytesIO()
-    wb.save(buf)
+    wb.close()
     return buf.getvalue()
 
 
@@ -915,7 +945,6 @@ def generate_team_achievement_excel(
         team_name=team_name,
     )
 
-    # 팀 소속 인원 목록 (DB 실적 보유 인원 우선 + 팀 매핑 등록 인원 합집합 중 실적 보유 인원 순서 정렬)
     members_meta: List[Dict[str, Any]] = []
     if not df_period.empty:
         grouped_authors = (
@@ -925,8 +954,10 @@ def generate_team_achievement_excel(
         )
         for a_name in grouped_authors["author_name"].tolist():
             sub = df_period[df_period["author_name"] == a_name]
-            jt = str(sub["job_title"].replace("", pd.NA).dropna().iloc[0]) if not sub["job_title"].replace("", pd.NA).dropna().empty else ""
-            gr = str(sub["grade"].replace("", pd.NA).dropna().iloc[0]) if not sub["grade"].replace("", pd.NA).dropna().empty else ""
+            jt_s = sub["job_title"].replace("", pd.NA).dropna()
+            gr_s = sub["grade"].replace("", pd.NA).dropna()
+            jt = str(jt_s.iloc[0]) if not jt_s.empty else ""
+            gr = str(gr_s.iloc[0]) if not gr_s.empty else ""
             rate = resolve_worker_hourly_rate(sub, job_title=jt, hourly_rates=hourly_rates)
             members_meta.append({"name": a_name, "job_title": jt, "grade": gr, "hourly_rate": rate})
 
@@ -938,24 +969,21 @@ def generate_team_achievement_excel(
 
     period_name = PERIOD_LABELS.get(period_key, period_key)
     span_txt = f"{months_in_period[0]}~{min(max_loaded_month, months_in_period[-1]) if (period_key == 'annual' and max_loaded_month > 0) else months_in_period[-1]}월"
+    detail_end_row = max(5 + len(df_period) + 20 + 50, 1000)
 
-    wb = openpyxl.Workbook()
-    wb.remove(wb.active)
+    buf = io.BytesIO()
+    wb = xlsxwriter.Workbook(buf, {"in_memory": True})
+    wb.set_calc_mode("auto")
+    fmt = _build_formats(wb)
 
     used_titles = set()
     team_summary_title = _sanitize_sheet_title("팀_업적요약", used_titles)
+    member_titles = [_sanitize_sheet_title(f"{m['name']}_요약", used_titles) for m in members_meta]
     detail_title = _sanitize_sheet_title("전체내역", used_titles)
 
-    detail_end_row = _write_detail_sheet(
+    _write_summary_sheet_xw(
         wb=wb,
-        sheet_title=detail_title,
-        df_detail=df_period,
-        header_label=f"[전체 지원 내역] — {team_name} ({len(members_meta)}명 / {year}년 {span_txt})",
-        default_author_info={"team": team_name, "name": "", "job_title": "", "grade": "", "hourly_rate": avg_team_rate},
-    )
-
-    _write_summary_sheet(
-        wb=wb,
+        fmt=fmt,
         sheet_title=team_summary_title,
         target_title=f"[{team_name} {period_name} 매출 및 내부업무 업적 요약]",
         subtitle_line=f"소속: {team_name} ({len(members_meta)}명)  |  평균 시간당 단가: {avg_team_rate:,}원  |  집계 기준: {year}년 {span_txt} ({period_name})",
@@ -968,17 +996,17 @@ def generate_team_achievement_excel(
         annual_b_target=annual_b_target,
         detail_sheet_name=detail_title,
         detail_end_row=detail_end_row,
+        df_scope=df_period,
         author_filter=None,
         team_members_meta=members_meta,
     )
 
-    member_sheets: List[str] = []
-    for member in members_meta:
+    for member, m_title in zip(members_meta, member_titles):
         m_name = member["name"]
-        m_title = _sanitize_sheet_title(f"{m_name}_요약", used_titles)
         m_person = f"{m_name} {member['job_title']}".strip()
-        _write_summary_sheet(
+        _write_summary_sheet_xw(
             wb=wb,
+            fmt=fmt,
             sheet_title=m_title,
             target_title=f"[{period_name} 매출 및 내부업무 업적 요약] — {m_person}",
             subtitle_line=f"소속: {team_name}  |  등급: {member['grade'] or '-'}  |  시간당 단가: {member['hourly_rate']:,}원  |  집계 기준: {year}년 {span_txt} ({period_name})",
@@ -991,15 +1019,21 @@ def generate_team_achievement_excel(
             annual_b_target=annual_b_target,
             detail_sheet_name=detail_title,
             detail_end_row=detail_end_row,
+            df_scope=df_period,
             author_filter=m_name,
         )
-        member_sheets.append(m_title)
 
-    ordered = [wb[team_summary_title]] + [wb[s] for s in member_sheets] + [wb[detail_title]]
-    wb._sheets = ordered
+    _write_detail_sheet_xw(
+        wb=wb,
+        fmt=fmt,
+        sheet_title=detail_title,
+        df_detail=df_period,
+        header_label=f"[전체 지원 내역] — {team_name} ({len(members_meta)}명 / {year}년 {span_txt})",
+        detail_end_row=detail_end_row,
+        default_author_info={"team": team_name, "name": "", "job_title": "", "grade": "", "hourly_rate": avg_team_rate},
+    )
 
-    buf = io.BytesIO()
-    wb.save(buf)
+    wb.close()
     return buf.getvalue()
 
 

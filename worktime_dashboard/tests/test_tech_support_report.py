@@ -270,6 +270,20 @@ class TestTechSupportReport(unittest.TestCase):
         self.assertEqual(ws_det.cell(14, 2).value, "전담")
         self.assertIn("ROUND(V17*M17,0)", str(ws_det.cell(17, 23).value))
 
+        # data_only=True 교차 검증: 뷰어/미리보기에서도 계산 결과값이 비어있지 않고 정확히 채워져 있어야 함
+        wb_val = openpyxl.load_workbook(io.BytesIO(annual_bytes), data_only=True)
+        ws_val = wb_val["업적요약"]
+        # 1~10월 사이트 800,000 * 10 = 8,000,000원 + 9월 전담 1,342,000원 = 9,342,000원
+        self.assertEqual(ws_val["C9"].value, 9342000)
+        self.assertEqual(ws_val["C23"].value, 800000)
+        self.assertEqual(ws_val["D31"].value, 1342000)
+        self.assertEqual(ws_val["C33"].value, 8000000)
+        self.assertEqual(ws_val["D33"].value, 1342000)
+        self.assertEqual(ws_val["E33"].value, 9342000)
+        self.assertEqual(ws_val["E34"].value, 934200)  # 월평균 예상
+        self.assertIn("9,342,000원", str(ws_val["B48"].value))
+        self.assertEqual(wb_val["전체내역"]["B3"].value, "11건")
+
         # 2) 분기(Q3 = 7~9월): 예상 매출 행 없이 확정 실적만 포함
         q3_bytes = generate_author_achievement_excel(
             df_all=df,
