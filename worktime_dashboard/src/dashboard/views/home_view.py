@@ -10,6 +10,7 @@ from ...services.team_service import TeamService, UNASSIGNED_TEAM
 from ...services.reward_leave_service import RewardLeaveService
 from ...analytics.stats_service import StatsService
 from ...database.supabase_client import db_manager
+from ...common.time_utils import build_mon_sun_overwork_df
 from ..common.dialogs import (
     show_kpi_total_hours_dialog,
     show_kpi_total_tasks_dialog,
@@ -953,18 +954,30 @@ def render_kpi_cards_fragment(kpi_df: pd.DataFrame):
 
 
 
-def render_overwork_banner_fragment(ov_df: pd.DataFrame):
-    if not ov_df.empty and "week_label" in ov_df.columns:
+def render_overwork_banner_fragment(ov_df: pd.DataFrame, df_raw: Optional[pd.DataFrame] = None):
+    if not ov_df.empty and ("start_time" in ov_df.columns or "week_label" in ov_df.columns):
         all_rewards = RewardLeaveService.get_all_reward_leaves()
         danger_items = []
         caution_items = []
         rewarded_items = []
-        
-        # 주차별/팀원별 집계 (주 40시간 / 52시간 과중 근무 감지 시 미래시(SCHEDULED), [교육] 및 [휴가] 구분은 법정 시간에서 제외)
-        status_filter = ov_df["status"].isin(["COMPLETED", "PENDING"]) if "status" in ov_df.columns else pd.Series(True, index=ov_df.index)
-        log_type_filter = ~ov_df["log_type"].fillna("").astype(str).str.contains("교육|휴가") if "log_type" in ov_df.columns else pd.Series(True, index=ov_df.index)
-        df_for_overwork = ov_df[status_filter & log_type_filter]
-        wk_user_agg = df_for_overwork.groupby(["worker_name", "week_label"])["actual_hours"].sum().reset_index()
+
+        # 📅 법정 근로시간(주 40h/52h) 산정: 월~일 7일 연속 기준 (월 경계 주간은 df_raw에서 누락 일자 자동 합산)
+        mon_sun_df = build_mon_sun_overwork_df(ov_df, df_raw)
+        if mon_sun_df.empty:
+            mon_sun_df = ov_df.copy()
+            if "status" in mon_sun_df.columns:
+                mon_sun_df = mon_sun_df[mon_sun_df["status"].isin(["COMPLETED", "PENDING"])]
+
+        log_type_filter = ~mon_sun_df["log_type"].fillna("").astype(str).str.contains("교육|휴가") if "log_type" in mon_sun_df.columns else pd.Series(True, index=mon_sun_df.index)
+        df_for_overwork = mon_sun_df[log_type_filter]
+
+        # 기존 월분할 week_label로 저장된 보상휴가 이력 하위 호환 매핑
+        orig_labels_map = {}
+        if "orig_week_label" in mon_sun_df.columns and not mon_sun_df.empty:
+            for (wn, wl), grp in mon_sun_df.groupby(["worker_name", "week_label"]):
+                orig_labels_map[(wn, wl)] = {str(x) for x in grp["orig_week_label"].dropna().unique() if str(x).strip()}
+
+        wk_user_agg = df_for_overwork.groupby(["worker_name", "week_label"])["actual_hours"].sum().reset_index() if not df_for_overwork.empty else pd.DataFrame(columns=["worker_name", "week_label", "actual_hours"])
         for _, r in wk_user_agg.iterrows():
             w_name = r["worker_name"]
             w_lbl = r["week_label"]
@@ -978,7 +991,10 @@ def render_overwork_banner_fragment(ov_df: pd.DataFrame):
                     "val": val,
                     "is_52": (val >= 52.0)
                 }
-                if (w_name, w_lbl) in all_rewards:
+                is_rewarded = (w_name, w_lbl) in all_rewards or any(
+                    (w_name, ol) in all_rewards for ol in orig_labels_map.get((w_name, w_lbl), set())
+                )
+                if is_rewarded:
                     rewarded_items.append(item)
                 elif val >= 52.0:
                     danger_items.append(item)
@@ -1144,11 +1160,11 @@ def render_overwork_banner_fragment(ov_df: pd.DataFrame):
                 """, unsafe_allow_html=True)
                 # 1행: 상단 알림 제목 (52시간 초과: 🚨 과중 근무 발생 / 40~51시간: ⚠️ 근무 시간 경고 / 보상 완료: 🎉)
                 if danger_items:
-                    st.markdown('<div style="font-size: 15px; font-weight: 800; color: #0f172a; display: flex; align-items: center; gap: 8px;"><span class="siren-icon">🚨</span> <span class="alert-blink-badge">[과중 근무 발생 알림]</span> <span style="font-weight: 800; color: #dc2626;">선택 기간 내 주 52시간 초과 팀원이 감지되었습니다! (법정 한도 초과)</span></div>', unsafe_allow_html=True)
+                    st.markdown('<div style="font-size: 15px; font-weight: 800; color: #0f172a; display: flex; align-items: center; gap: 8px;"><span class="siren-icon">🚨</span> <span class="alert-blink-badge">[과중 근무 발생 알림]</span> <span style="font-weight: 800; color: #dc2626;">선택 기간 내 주 52시간 초과 팀원이 감지되었습니다! (법정 한도 초과 · 월~일 7일 기준)</span></div>', unsafe_allow_html=True)
                 elif caution_items:
-                    st.markdown('<div style="font-size: 15px; font-weight: 800; color: #0f172a; display: flex; align-items: center; gap: 8px;"><span>⚠️</span> <span style="background: #ffedd5; color: #c2410c; border: 1px solid #fdba74; padding: 2px 8px; border-radius: 4px; font-weight: 800; font-size: 12px;">[근무 시간 경고]</span> <span style="font-weight: 800; color: #ea580c;">선택 기간 내 주 40시간 초과 팀원이 감지되었습니다. (40~51h 관리 경고)</span></div>', unsafe_allow_html=True)
+                    st.markdown('<div style="font-size: 15px; font-weight: 800; color: #0f172a; display: flex; align-items: center; gap: 8px;"><span>⚠️</span> <span style="background: #ffedd5; color: #c2410c; border: 1px solid #fdba74; padding: 2px 8px; border-radius: 4px; font-weight: 800; font-size: 12px;">[근무 시간 경고]</span> <span style="font-weight: 800; color: #ea580c;">선택 기간 내 주 40시간 초과 팀원이 감지되었습니다. (40~51h 관리 경고 · 월~일 7일 기준)</span></div>', unsafe_allow_html=True)
                 else:
-                    st.markdown('<div style="font-size: 15px; font-weight: 800; color: #0f172a; display: flex; align-items: center; gap: 8px;"><span>🎉</span> <span style="background: #d1e7dd; color: #0f5132; border: 1px solid #a3cfbb; padding: 2px 8px; border-radius: 4px; font-weight: 800; font-size: 12px;">[과중 근무 보상 완료]</span> <span style="font-weight: 800; color: #16a34a;">초과 근무 팀원에 대한 보상 휴가 처리가 모두 완료되었습니다!</span></div>', unsafe_allow_html=True)
+                    st.markdown('<div style="font-size: 15px; font-weight: 800; color: #0f172a; display: flex; align-items: center; gap: 8px;"><span>🎉</span> <span style="background: #d1e7dd; color: #0f5132; border: 1px solid #a3cfbb; padding: 2px 8px; border-radius: 4px; font-weight: 800; font-size: 12px;">[과중 근무 보상 완료]</span> <span style="font-weight: 800; color: #16a34a;">초과 근무 팀원에 대한 보상 휴가 처리가 모두 완료되었습니다! (월~일 7일 기준)</span></div>', unsafe_allow_html=True)
 
                 divider_color = "#fecaca" if danger_items else ("#fed7aa" if caution_items else "#bbf7d0")
                 st.markdown(f"<div style='margin-top: 6px; margin-bottom: 10px; border-top: 1px solid {divider_color};'></div>", unsafe_allow_html=True)
@@ -1173,7 +1189,7 @@ def render_overwork_banner_fragment(ov_df: pd.DataFrame):
                                         type="primary",
                                         use_container_width=True
                                     ):
-                                        show_weekly_detail_dialog(d_item["worker_name"], ov_df, default_week_name=d_item["week_label"])
+                                        show_weekly_detail_dialog(d_item["worker_name"], mon_sun_df, default_week_name=d_item["week_label"])
 
                 # 3행: ⚠️ 주 40h 초과 주의 팀원들 (있을 경우 - 오렌지 프로그레스 바)
                 if caution_items:
@@ -1195,7 +1211,7 @@ def render_overwork_banner_fragment(ov_df: pd.DataFrame):
                                         type="secondary",
                                         use_container_width=True
                                     ):
-                                        show_weekly_detail_dialog(c_item["worker_name"], ov_df, default_week_name=c_item["week_label"])
+                                        show_weekly_detail_dialog(c_item["worker_name"], mon_sun_df, default_week_name=c_item["week_label"])
 
                 # 4행: ✅ 과중근무 보상완료 팀원들 (있을 경우 - 그린 프로그레스 바)
                 if rewarded_items:
@@ -1216,7 +1232,7 @@ def render_overwork_banner_fragment(ov_df: pd.DataFrame):
                                         key=f"btn_chip_reward_{r_item['worker_name']}_{r_item['week_label']}",
                                         use_container_width=True
                                     ):
-                                        show_weekly_detail_dialog(r_item["worker_name"], ov_df, default_week_name=r_item["week_label"])
+                                        show_weekly_detail_dialog(r_item["worker_name"], mon_sun_df, default_week_name=r_item["week_label"])
         else:
             # 🟢 과중 근무자가 없는 경우: 일체형 카드 배너
             st.markdown("""
@@ -1265,8 +1281,8 @@ def render_home_view(
     # 2. 핵심 KPI 5대 카드 (과거시 누적 통계 - 프리미엄 네온 글래스모피즘 - 독립 Fragment)
     render_kpi_cards_fragment(df)
 
-    # 3. 주 40/52시간 초과 과중 업무 배너 (과거시~현재 기준 누적 근무 경고 - 독립 Fragment)
-    render_overwork_banner_fragment(df)
+    # 3. 주 40/52시간 초과 과중 업무 배너 (월~일 7일 법정 근로시간 기준 - 독립 Fragment)
+    render_overwork_banner_fragment(df, df_raw=df_raw)
 
     # 4. 과중 근무 배너와 회색선, 회색선과 LIVE 관제 사이 간격 (28px 균일)
     st.markdown("<div style='margin-top: 28px; margin-bottom: 28px; border-top: 1px solid #e2e8f0;'></div>", unsafe_allow_html=True)

@@ -1,4 +1,4 @@
-# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 10:40 (Auto-open dashboard & protect collector singleton on update_and_run)
+# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 10:55 (Unify overwork 40h/52h governance to Mon-Sun 7-day across home/summary/email)
 import os
 import sys
 from pathlib import Path

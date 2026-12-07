@@ -7,7 +7,7 @@ import pandas as pd
 from typing import Dict, Any, Tuple, Optional, List
 
 from ..database.supabase_client import db_manager
-from ..common.time_utils import get_current_kst_time
+from ..common.time_utils import get_current_kst_time, build_mon_sun_overwork_df
 from ..services.team_service import TeamService, UNASSIGNED_TEAM
 from ..services.client_normalizer import normalize_client_name
 from ..services.ai_briefing_service import FactExtractor, AIBriefingService
@@ -52,6 +52,7 @@ class EmailReportService:
             current_period_label = current_period_label_override or f"{selected_team} - 작업 실적 Summary"
             available_weeks = available_weeks_override if available_weeks_override is not None else []
             df_scope = df_scope_override.copy() if df_scope_override is not None else df_active.copy()
+            df_full_for_overwork = kwargs.get("df_full_override") if kwargs.get("df_full_override") is not None else df_scope
             is_weekly_view = "주차" in current_period_label and "월간 전체" not in current_period_label
         else:
             df_raw = db_manager.fetch_all_work_logs()
@@ -146,6 +147,7 @@ class EmailReportService:
 
             available_weeks = list(all_available_weeks)
             df_scope = df.copy()
+            df_full_for_overwork = df
             clean_target = (target_week_label or "").replace("📌 ", "").strip()
 
             if clean_target in ["📅 월간 전체 종합", "월간 전체 종합", "월간 전체"] or (not clean_target and str(kwargs.get("dispatch_type", "")).upper() == "AUTO_MONTHLY") or not all_available_weeks:
@@ -341,10 +343,13 @@ class EmailReportService:
                 w_top_c = sub_w.groupby("client_name")["actual_hours"].sum().sort_values(ascending=False).head(2)
                 w_top_c_str = ", ".join([f"{cn}({round(ch,1)}h)" for cn, ch in w_top_c.items()]) if not w_top_c.empty else "-"
 
-                # 주 52h 초과 시 교육 및 휴가 제외 (대시보드 Summary와 동일)
-                sub_w_work = sub_w[~sub_w["log_type"].fillna("").astype(str).str.contains("교육|휴가")] if "log_type" in sub_w.columns else sub_w
-                w_agg = sub_w_work.groupby("worker_name")["actual_hours"].sum()
-                w_danger = int((w_agg > 52).sum())
+                # 주 52h 초과 건전성: 월~일 7일 연속 기준 + 교육/휴가 제외 (대시보드와 동일)
+                sub_w_gov = build_mon_sun_overwork_df(sub_w, df_full_for_overwork)
+                if sub_w_gov.empty:
+                    sub_w_gov = sub_w
+                sub_w_work = sub_w_gov[~sub_w_gov["log_type"].fillna("").astype(str).str.contains("교육|휴가")] if "log_type" in sub_w_gov.columns else sub_w_gov
+                w_agg = sub_w_work.groupby("worker_name")["actual_hours"].sum() if not sub_w_work.empty else pd.Series(dtype=float)
+                w_danger = int((w_agg >= 52.0).sum())
                 w_status = f"<span style='color:#dc2626; font-weight:bold;'>🚨 52h 초과({w_danger}명)</span>" if w_danger > 0 else "<span style='color:#16a34a; font-weight:bold;'>🟢 안정</span>"
 
                 weekly_matrix_rows.append({
@@ -396,12 +401,15 @@ class EmailReportService:
         worker_hours = df_active.groupby("worker_name")["actual_hours"].sum().to_dict() if ("worker_name" in df_active.columns and not df_active.empty) else {}
         if not df_active.empty and "worker_name" in df_active.columns:
             all_active_workers = list(df_active["worker_name"].dropna().unique())
-            if "week_label" in df_active.columns:
-                # [교육] 및 [휴가] 제외하고 근로시간 산정 (대시보드 Summary와 동일)
-                df_active_work = df_active[~df_active["log_type"].fillna("").astype(str).str.contains("교육|휴가")] if "log_type" in df_active.columns else df_active
-                wk_agg = df_active_work.groupby(["worker_name", "week_label"])["actual_hours"].sum().reset_index()
-                danger_rows = wk_agg[wk_agg["actual_hours"] > 52]
-                caution_rows = wk_agg[(wk_agg["actual_hours"] > 40) & (wk_agg["actual_hours"] <= 52)]
+            if "start_time" in df_active.columns or "week_label" in df_active.columns:
+                # 📅 주 40h/52h 법정 근로시간 거버넌스: 월~일 7일 연속 기준 + [교육]/[휴가] 제외 (대시보드와 동일)
+                mon_sun_gov_df = build_mon_sun_overwork_df(df_active, df_full_for_overwork)
+                if mon_sun_gov_df.empty:
+                    mon_sun_gov_df = df_active.copy()
+                df_active_work = mon_sun_gov_df[~mon_sun_gov_df["log_type"].fillna("").astype(str).str.contains("교육|휴가")] if "log_type" in mon_sun_gov_df.columns else mon_sun_gov_df
+                wk_agg = df_active_work.groupby(["worker_name", "week_label"])["actual_hours"].sum().reset_index() if not df_active_work.empty else pd.DataFrame(columns=["worker_name", "week_label", "actual_hours"])
+                danger_rows = wk_agg[wk_agg["actual_hours"] >= 52.0]
+                caution_rows = wk_agg[(wk_agg["actual_hours"] >= 40.0) & (wk_agg["actual_hours"] < 52.0)]
 
                 danger_workers = danger_rows["worker_name"].unique()
                 caution_workers = caution_rows["worker_name"].unique()
@@ -426,7 +434,7 @@ class EmailReportService:
                     key=lambda w: (get_earliest_week_key(w, caution_rows), -worker_hours.get(w, 0.0))
                 )
 
-                show_week_info = (not is_weekly_view) or (df_active["week_label"].nunique() > 1)
+                show_week_info = (not is_weekly_view) or (mon_sun_gov_df["week_label"].nunique() > 1)
                 for w in danger_names:
                     sub_d = danger_rows[danger_rows["worker_name"] == w].copy()
                     sub_d["_w_sort"] = sub_d["week_label"].apply(extract_week_sort_key)
@@ -435,7 +443,7 @@ class EmailReportService:
                         wk_infos = [f"{format_week_short(r['week_label'])}: {r['actual_hours']:.1f}h" for _, r in sub_d.iterrows()]
                         danger_detail_map[w] = f"{w}({', '.join(wk_infos)})"
                     else:
-                        danger_detail_map[w] = f"{w}({worker_hours.get(w, 0.0):.1f}h)"
+                        danger_detail_map[w] = f"{w}({sub_d['actual_hours'].max():.1f}h)"
 
                 for w in caution_names:
                     sub_c = caution_rows[caution_rows["worker_name"] == w].copy()
@@ -445,7 +453,7 @@ class EmailReportService:
                         wk_infos = [f"{format_week_short(r['week_label'])}: {r['actual_hours']:.1f}h" for _, r in sub_c.iterrows()]
                         caution_detail_map[w] = f"{w}({', '.join(wk_infos)})"
                     else:
-                        caution_detail_map[w] = f"{w}({worker_hours.get(w, 0.0):.1f}h)"
+                        caution_detail_map[w] = f"{w}({sub_c['actual_hours'].max():.1f}h)"
 
             safe_names = sorted([w for w in all_active_workers if w not in danger_names and w not in caution_names], key=lambda w: worker_hours.get(w, 0.0), reverse=True)
 

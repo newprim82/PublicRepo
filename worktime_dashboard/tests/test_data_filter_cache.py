@@ -137,5 +137,35 @@ class TestDataFilterCache(unittest.TestCase):
         finally:
             sys.modules.update(saved_modules)
 
+    def test_mon_sun_week_label_and_cross_month_overwork_aggregation(self):
+        """월 경계 주간(11/30~12/06)이 월~일 7일 연속 단위로 정확히 합산되는지 검증"""
+        from src.common.time_utils import get_mon_sun_week_label, build_mon_sun_overwork_df
+
+        # 1. 월 경계 라벨 검증 (ISO-8601 목요일 귀속월)
+        self.assertEqual(get_mon_sun_week_label("2026-11-30 09:00:00"), "2026-12 1주차 (11/30~12/06)")
+        self.assertEqual(get_mon_sun_week_label("2026-12-04 09:00:00"), "2026-12 1주차 (11/30~12/06)")
+        self.assertEqual(get_mon_sun_week_label("2026-10-26 09:00:00"), "2026-10 5주차 (10/26~11/01)")
+        self.assertEqual(get_mon_sun_week_label("2026-11-01 10:00:00"), "2026-10 5주차 (10/26~11/01)")
+        self.assertEqual(get_mon_sun_week_label("2026-12-07 09:00:00"), "2026-12 2주차 (12/07~12/13)")
+
+        # 2. 12월만 필터된 df_filtered(36h) + 전체 df_full(11/30 9h 포함) => 45.0h 합산 검증
+        df_full = pd.DataFrame([
+            {"msg_hash": "m1", "worker_name": "김경현", "start_time": "2026-11-30 09:00:00", "actual_hours": 9.0, "status": "COMPLETED", "log_type": "작업", "week_label": "2026-11 6주차 (11/30~11/30)"},
+            {"msg_hash": "m2", "worker_name": "김경현", "start_time": "2026-12-01 09:00:00", "actual_hours": 9.0, "status": "COMPLETED", "log_type": "작업", "week_label": "2026-12 1주차 (12/01~12/06)"},
+            {"msg_hash": "m3", "worker_name": "김경현", "start_time": "2026-12-02 09:00:00", "actual_hours": 9.0, "status": "COMPLETED", "log_type": "작업", "week_label": "2026-12 1주차 (12/01~12/06)"},
+            {"msg_hash": "m4", "worker_name": "김경현", "start_time": "2026-12-03 09:00:00", "actual_hours": 9.0, "status": "COMPLETED", "log_type": "작업", "week_label": "2026-12 1주차 (12/01~12/06)"},
+            {"msg_hash": "m5", "worker_name": "김경현", "start_time": "2026-12-04 09:00:00", "actual_hours": 9.0, "status": "COMPLETED", "log_type": "작업", "week_label": "2026-12 1주차 (12/01~12/06)"},
+            # 타 팀원(필터 외) 및 미래 예정(SCHEDULED)은 제외되어야 함
+            {"msg_hash": "m6", "worker_name": "타팀원", "start_time": "2026-12-01 09:00:00", "actual_hours": 60.0, "status": "COMPLETED", "log_type": "작업", "week_label": "2026-12 1주차 (12/01~12/06)"},
+            {"msg_hash": "m7", "worker_name": "김경현", "start_time": "2026-12-05 09:00:00", "actual_hours": 8.0, "status": "SCHEDULED", "log_type": "작업", "week_label": "2026-12 1주차 (12/01~12/06)"},
+        ])
+        df_dec_only = df_full[(df_full["worker_name"] == "김경현") & (df_full["start_time"].str.startswith("2026-12")) & (df_full["status"] == "COMPLETED")].copy()
+
+        res = build_mon_sun_overwork_df(df_dec_only, df_full)
+        self.assertEqual(len(res), 5)
+        self.assertEqual(round(res["actual_hours"].sum(), 1), 45.0)
+        self.assertTrue((res["week_label"] == "2026-12 1주차 (11/30~12/06)").all())
+        self.assertIn("2026-11 6주차 (11/30~11/30)", set(res["orig_week_label"]))
+
 if __name__ == "__main__":
     unittest.main()

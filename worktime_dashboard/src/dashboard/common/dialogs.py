@@ -1150,6 +1150,7 @@ def show_email_report_dialog(selected_team: str):
     ai_briefing = ctx.get("ai_briefing", None)
     available_weeks = ctx.get("available_weeks", None)
     df_scope = ctx.get("df_scope", None)
+    df_full = ctx.get("df_full", None)
     team_mappings = ctx.get("team_mappings", None)
 
     st.markdown(
@@ -1237,6 +1238,7 @@ def show_email_report_dialog(selected_team: str):
                 current_period_label_override=period_label,
                 available_weeks_override=available_weeks,
                 df_scope_override=df_scope,
+                df_full_override=df_full,
                 team_mappings_override=team_mappings,
                 dispatch_type="MANUAL_IMMEDIATE"
             )

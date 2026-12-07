@@ -10,7 +10,7 @@
 import socket
 import struct
 import time
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, date, timezone, timedelta
 from typing import Optional, Any
 import pandas as pd
 
@@ -84,3 +84,82 @@ def to_naive_kst(val: Any) -> Any:
     if hasattr(val, "replace") and getattr(val, "tzinfo", None) is not None:
         return val.replace(tzinfo=None)
     return pd.to_datetime(val, errors="coerce")
+
+
+def get_mon_sun_week_label(dt: Any) -> str:
+    """
+    법정 근로시간(주 40h/52h) 산정용 월~일 7일 연속 주차 라벨 반환 (ISO-8601 목요일 귀속월 기준)
+    - 월 경계 미포함 주(예: 12/07~12/13): '2026-12 2주차 (12/07~12/13)'
+    - 월 경계 포함 주(예: 11/30~12/06): '2026-12 1주차 (11/30~12/06)' (월~일 7일 연속 통합)
+    """
+    if pd.isna(dt) or dt is None:
+        return ""
+    try:
+        if isinstance(dt, str):
+            dt = to_naive_kst(dt)
+            if pd.isna(dt):
+                return ""
+        d = dt.date() if hasattr(dt, "date") else dt
+        if not isinstance(d, date):
+            return ""
+        mon = d - timedelta(days=d.weekday())
+        sun = mon + timedelta(days=6)
+        thu = mon + timedelta(days=3)  # 7일 중 과반수(4일 이상)가 속한 연-월 귀속
+        y, m = thu.year, thu.month
+        first_day = date(y, m, 1)
+        first_mon = first_day - timedelta(days=first_day.weekday())
+        if (first_mon + timedelta(days=3)).month != m:
+            first_mon += timedelta(days=7)
+        week_num = ((mon - first_mon).days // 7) + 1
+        return f"{y:04d}-{m:02d} {week_num}주차 ({mon.strftime('%m/%d')}~{sun.strftime('%m/%d')})"
+    except Exception:
+        return ""
+
+
+def build_mon_sun_overwork_df(
+    df_filtered: pd.DataFrame,
+    df_full: Optional[pd.DataFrame] = None,
+) -> pd.DataFrame:
+    """
+    선택 기간(df_filtered)에 속한 대상 팀원 및 월~일 주간 집합을 기준으로
+    df_full(월 필터 전 전체 통합 데이터)에서 월 경계(예: 11/30~12/06)가 끊기지 않은
+    월~일 7일 완결 작업 DataFrame을 생성합니다.
+    - status는 COMPLETED/PENDING만 유지 (미래 SCHEDULED 제외)
+    - 기존 week_label은 orig_week_label 컬럼에 보존하여 보상휴가 키 하위 호환 지원
+    """
+    if df_filtered is None or df_filtered.empty or "start_time" not in df_filtered.columns:
+        return pd.DataFrame()
+
+    f_st = pd.to_datetime(df_filtered["start_time"], errors="coerce")
+    target_weeks = {lbl for lbl in f_st.dropna().apply(get_mon_sun_week_label) if lbl}
+    if not target_weeks:
+        return pd.DataFrame()
+
+    active_workers = (
+        set(df_filtered["worker_name"].dropna().unique())
+        if "worker_name" in df_filtered.columns
+        else set()
+    )
+
+    src = df_full if (df_full is not None and not df_full.empty and "start_time" in df_full.columns) else df_filtered
+    work = src.copy()
+
+    if active_workers and "worker_name" in work.columns:
+        work = work[work["worker_name"].isin(active_workers)]
+    if work.empty:
+        return pd.DataFrame()
+
+    if "status" in work.columns:
+        work = work[work["status"].isin(["COMPLETED", "PENDING"])]
+    if work.empty:
+        return pd.DataFrame()
+
+    work["start_time"] = pd.to_datetime(work["start_time"], errors="coerce")
+    work["orig_week_label"] = work["week_label"] if "week_label" in work.columns else ""
+    work["week_label"] = work["start_time"].apply(get_mon_sun_week_label)
+    work = work[work["week_label"].isin(target_weeks)].copy()
+
+    if "msg_hash" in work.columns and not work.empty:
+        work = work.drop_duplicates(subset=["msg_hash"])
+
+    return work.reset_index(drop=True)

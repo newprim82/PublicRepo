@@ -10,6 +10,7 @@ from ...services.team_service import TeamService, UNASSIGNED_TEAM
 from ...services.email_report_service import EmailReportService
 from ...services.excel_export_service import ExcelExportService
 from ...services.ai_briefing_service import FactExtractor, AIBriefingService
+from ...common.time_utils import build_mon_sun_overwork_df
 from ..common.dialogs import (
     show_email_report_dialog,
     show_tech_domain_task_dialog,
@@ -456,12 +457,15 @@ def render_work_summary_tab(df: pd.DataFrame, df_raw: pd.DataFrame, selected_tea
     worker_hours = df_active.groupby("worker_name")["actual_hours"].sum().to_dict() if ("worker_name" in df_active.columns and not df_active.empty) else {}
     if "worker_name" in df_active.columns and not df_active.empty:
         all_active_workers = list(df_active["worker_name"].dropna().unique())
-        if "week_label" in df_active.columns:
-            # 주 40h/52h 초과 산정 시 [교육] 및 [휴가] 구분은 법정 근로시간 합산에서 제외
-            df_active_work = df_active[~df_active["log_type"].fillna("").astype(str).str.contains("교육|휴가")] if "log_type" in df_active.columns else df_active
-            wk_agg = df_active_work.groupby(["worker_name", "week_label"])["actual_hours"].sum().reset_index()
-            danger_rows = wk_agg[wk_agg["actual_hours"] > 52]
-            caution_rows = wk_agg[(wk_agg["actual_hours"] > 40) & (wk_agg["actual_hours"] <= 52)]
+        if "start_time" in df_active.columns or "week_label" in df_active.columns:
+            # 📅 주 40h/52h 법정 근로시간 거버넌스: 월~일 7일 연속 기준 ([교육] 및 [휴가] 제외)
+            mon_sun_gov_df = build_mon_sun_overwork_df(df_active, df_raw)
+            if mon_sun_gov_df.empty:
+                mon_sun_gov_df = df_active.copy()
+            df_active_work = mon_sun_gov_df[~mon_sun_gov_df["log_type"].fillna("").astype(str).str.contains("교육|휴가")] if "log_type" in mon_sun_gov_df.columns else mon_sun_gov_df
+            wk_agg = df_active_work.groupby(["worker_name", "week_label"])["actual_hours"].sum().reset_index() if not df_active_work.empty else pd.DataFrame(columns=["worker_name", "week_label", "actual_hours"])
+            danger_rows = wk_agg[wk_agg["actual_hours"] >= 52.0]
+            caution_rows = wk_agg[(wk_agg["actual_hours"] >= 40.0) & (wk_agg["actual_hours"] < 52.0)]
 
             danger_workers = danger_rows["worker_name"].unique()
             caution_workers = caution_rows["worker_name"].unique()
@@ -491,7 +495,7 @@ def render_work_summary_tab(df: pd.DataFrame, df_raw: pd.DataFrame, selected_tea
             )
 
             # 주차 정보 표기 여부 (월간 전체 종합이거나 대상 주차가 복수인 경우)
-            show_week_info = (not is_weekly_view) or (df_active["week_label"].nunique() > 1)
+            show_week_info = (not is_weekly_view) or (mon_sun_gov_df["week_label"].nunique() > 1)
 
             for w in danger_names:
                 # 괄호 안 주차 목록도 빠른 주차 순으로 정렬!
@@ -502,7 +506,7 @@ def render_work_summary_tab(df: pd.DataFrame, df_raw: pd.DataFrame, selected_tea
                     wk_infos = [f"{format_week_short(r['week_label'])}: {r['actual_hours']:.1f}h" for _, r in sub_d.iterrows()]
                     danger_detail_map[w] = f"{w}({', '.join(wk_infos)})"
                 else:
-                    danger_detail_map[w] = f"{w}({worker_hours.get(w, 0.0):.1f}h)"
+                    danger_detail_map[w] = f"{w}({sub_d['actual_hours'].max():.1f}h)"
 
             for w in caution_names:
                 # 괄호 안 주차 목록도 빠른 주차 순으로 정렬!
@@ -513,7 +517,7 @@ def render_work_summary_tab(df: pd.DataFrame, df_raw: pd.DataFrame, selected_tea
                     wk_infos = [f"{format_week_short(r['week_label'])}: {r['actual_hours']:.1f}h" for _, r in sub_c.iterrows()]
                     caution_detail_map[w] = f"{w}({', '.join(wk_infos)})"
                 else:
-                    caution_detail_map[w] = f"{w}({worker_hours.get(w, 0.0):.1f}h)"
+                    caution_detail_map[w] = f"{w}({sub_c['actual_hours'].max():.1f}h)"
 
         safe_names = sorted([w for w in all_active_workers if w not in danger_names and w not in caution_names], key=lambda w: worker_hours.get(w, 0.0), reverse=True)
 
@@ -699,6 +703,7 @@ def render_work_summary_tab(df: pd.DataFrame, df_raw: pd.DataFrame, selected_tea
         "ai_briefing": ai_briefing,
         "available_weeks": available_weeks,
         "df_scope": df_scope,
+        "df_full": df_raw,
         "team_mappings": team_mappings
     }
 
@@ -723,8 +728,13 @@ def render_work_summary_tab(df: pd.DataFrame, df_raw: pd.DataFrame, selected_tea
             w_top_c = sub_w.groupby("client_name")["actual_hours"].sum().sort_values(ascending=False).head(2)
             w_top_c_str = ", ".join([f"{cn}({round(ch,1)}h)" for cn, ch in w_top_c.items()]) if not w_top_c.empty else "-"
             
-            w_agg = sub_w.groupby("worker_name")["actual_hours"].sum()
-            w_danger = int((w_agg > 52).sum())
+            # 주 52h 초과 건전성: 월~일 7일 연속 기준 + 교육/휴가 제외
+            sub_w_gov = build_mon_sun_overwork_df(sub_w, df_raw)
+            if sub_w_gov.empty:
+                sub_w_gov = sub_w
+            sub_w_work = sub_w_gov[~sub_w_gov["log_type"].fillna("").astype(str).str.contains("교육|휴가")] if "log_type" in sub_w_gov.columns else sub_w_gov
+            w_agg = sub_w_work.groupby("worker_name")["actual_hours"].sum() if not sub_w_work.empty else pd.Series(dtype=float)
+            w_danger = int((w_agg >= 52.0).sum())
             w_status = f"🚨 52h 초과({w_danger}명)" if w_danger > 0 else "🟢 안정"
 
             weekly_matrix_rows.append({
