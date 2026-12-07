@@ -6,6 +6,7 @@
 """
 
 import os
+import sys
 import json
 import time
 import sqlite3
@@ -183,6 +184,7 @@ class AuthManager:
     _cached_deleted: Dict[str, str] = {}
     _accounts_loaded_at: float = 0.0
     _negative_token_cache: Dict[str, float] = {}
+    _revoked_token_hashes: set = set()
     _last_session_gc_at: float = 0.0
 
     # 🔒 무차별 대입 공격(Brute Force) 방어 설정 (5회 실패 시 3분 잠금)
@@ -865,6 +867,8 @@ class AuthManager:
 
         if len(u) < 3:
             return False, "아이디는 최소 3자 이상이어야 합니다."
+        if any(ch in u for ch in ("<", ">", '"', "'", "&")):
+            return False, "아이디에 <, >, \", ', & 문자는 사용할 수 없습니다."
         if len(p) < 4:
             return False, "비밀번호는 최소 4자 이상이어야 합니다."
 
@@ -1002,11 +1006,247 @@ class AuthManager:
         return True, matched
 
     @classmethod
+    def _revoke_token_hash(cls, token_hash: str):
+        """로그아웃/무효화된 토큰 해시를 프로세스 메모리 블랙리스트에 기록(클라우드 삭제 실패 대비)."""
+        th = str(token_hash or "").strip()
+        if not th:
+            return
+        if len(cls._revoked_token_hashes) >= 2048:
+            cls._revoked_token_hashes.clear()
+        cls._revoked_token_hashes.add(th)
+
+    @classmethod
+    def _build_cookie_sync_script(cls, action: str, target_token: str = "") -> str:
+        """
+        쿠키(document.cookie) + localStorage 동시 동기화/삭제 JS 생성.
+        - Top-level HTTPS: SameSite=Lax; Secure
+        - Iframe HTTPS: SameSite=None; Secure; Partitioned -> SameSite=None; Secure -> SameSite=Lax; Secure 순차 폴백
+        - HTTP (localhost / 사내 IP): SameSite=Lax
+        """
+        max_age = int(SESSION_DURATION_SECONDS)
+        name_js = json.dumps(COOKIE_NAME).replace("</", "<\\/")
+        if action == "set":
+            if not cls._is_valid_hex_token(target_token):
+                return ""
+            tok_js = json.dumps(target_token).replace("</", "<\\/")
+            return f"""
+            <script>
+            (function() {{
+                var tok = {tok_js};
+                var name = {name_js};
+                var maxAge = {max_age};
+                var isHttps = (window.location.protocol === 'https:');
+                var inIframe = false;
+                try {{ inIframe = (window.self !== window.top); }} catch (e) {{ inIframe = true; }}
+                if (inIframe && !isHttps) {{
+                    try {{ isHttps = (window.parent.location.protocol === 'https:'); }}
+                    catch (e) {{ isHttps = ((document.referrer || '').indexOf('https:') === 0); }}
+                }}
+                var candidates = [];
+                if (isHttps) {{
+                    if (inIframe) {{
+                        candidates.push('; path=/; max-age=' + maxAge + '; SameSite=None; Secure; Partitioned');
+                        candidates.push('; path=/; max-age=' + maxAge + '; SameSite=None; Secure');
+                    }}
+                    candidates.push('; path=/; max-age=' + maxAge + '; SameSite=Lax; Secure');
+                }} else {{
+                    candidates.push('; path=/; max-age=' + maxAge + '; SameSite=Lax');
+                }}
+                function hasCookie(doc) {{
+                    try {{ return (doc.cookie || '').indexOf(name + '=' + tok) !== -1; }}
+                    catch (e) {{ return false; }}
+                }}
+                for (var i = 0; i < candidates.length; i++) {{
+                    var cStr = name + '=' + tok + candidates[i];
+                    try {{
+                        if (!hasCookie(document)) {{ document.cookie = cStr; }}
+                    }} catch (e) {{}}
+                    if (inIframe) {{
+                        try {{
+                            if (!hasCookie(window.parent.document)) {{ window.parent.document.cookie = cStr; }}
+                        }} catch (e) {{}}
+                    }}
+                }}
+                try {{ window.localStorage.setItem(name, tok); }} catch (e) {{}}
+                if (inIframe) {{
+                    try {{ window.parent.localStorage.setItem(name, tok); }} catch (e) {{}}
+                }}
+            }})();
+            </script>
+            """
+
+        return f"""
+        <script>
+        (function() {{
+            var name = {name_js};
+            var base = name + '=; path=/; max-age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT';
+            var variants = [
+                base + '; SameSite=None; Secure; Partitioned',
+                base + '; SameSite=None; Secure',
+                base + '; SameSite=Lax; Secure',
+                base + '; SameSite=Lax',
+                base
+            ];
+            for (var i = 0; i < variants.length; i++) {{
+                try {{ document.cookie = variants[i]; }} catch (e) {{}}
+                try {{ window.parent.document.cookie = variants[i]; }} catch (e) {{}}
+            }}
+            try {{ window.localStorage.removeItem(name); }} catch (e) {{}}
+            try {{ window.parent.localStorage.removeItem(name); }} catch (e) {{}}
+            try {{ window.sessionStorage.removeItem('wl_auth_bridge_nonce'); }} catch (e) {{}}
+        }})();
+        </script>
+        """
+
+    @staticmethod
+    def _exec_browser_script(script_html: str):
+        """앱 본문 DOM에서 직접 JS 실행(st.html 우선, 구버전만 components.html 폴백)"""
+        try:
+            st.html(script_html, unsafe_allow_javascript=True)
+            return
+        except TypeError:
+            pass
+        except Exception:
+            pass
+        components.html(script_html, height=0, width=0)
+
+    @classmethod
+    def _get_v2_storage_bridge(cls):
+        """
+        무-URL localStorage 세션 복원용 st.components.v2 컴포넌트 싱글톤 반환.
+        clear_all_web_caches() 시 모듈이 리로드되어도 중복 등록 경고가 나지 않도록 sys 속성에 보관.
+        """
+        v2_root = getattr(st, "components", None)
+        v2 = getattr(v2_root, "v2", None) if v2_root is not None else None
+        if v2 is None or not hasattr(v2, "component"):
+            return None
+
+        cached_bridge = getattr(sys, "_worklens_auth_v2_bridge", None)
+        if cached_bridge is not None:
+            return cached_bridge
+
+        bridge_js = f"""
+        export default function(component) {{
+            const {{ data, setTriggerValue }} = component;
+            try {{
+                const nonce = (data && data.nonce) ? String(data.nonce) : '';
+                if (!nonce) return;
+                const triedKey = 'wl_auth_bridge_nonce';
+                if (window.sessionStorage.getItem(triedKey) === nonce) return;
+                let tok = '';
+                try {{ tok = window.localStorage.getItem('{COOKIE_NAME}') || ''; }} catch (e) {{}}
+                if (!tok) {{
+                    try {{ tok = window.parent.localStorage.getItem('{COOKIE_NAME}') || ''; }} catch (e) {{}}
+                }}
+                if (/^[0-9a-fA-F]{{32}}$/.test(tok)) {{
+                    window.sessionStorage.setItem(triedKey, nonce);
+                    setTriggerValue('token', tok);
+                }}
+            }} catch (e) {{}}
+        }}
+        """
+        bridge_css = ":host { display: none !important; height: 0 !important; margin: 0 !important; padding: 0 !important; }"
+        try:
+            comp = v2.component("worklens_auth_storage_bridge", html="", css=bridge_css, js=bridge_js)
+            sys._worklens_auth_v2_bridge = comp
+            return comp
+        except Exception:
+            return None
+
+    @classmethod
+    def _restore_session_with_token(cls, token: str, now: Optional[float] = None) -> bool:
+        """32자리 hex 토큰으로 로컬 캐시 또는 Supabase -99994 클라우드에서 세션 검증 및 복원"""
+        if not cls._is_valid_hex_token(token):
+            return False
+
+        now = time.time() if now is None else now
+        token_hash = cls._hash_token(token)
+        if token_hash == st.session_state.get("_logged_out_token_hash") or token_hash in cls._revoked_token_hashes:
+            st.session_state.pop("_auth_cookie_synced_token", None)
+            st.session_state["_pending_auth_cookie"] = ("clear", "")
+            return False
+
+        cache = cls._load_session_cache()
+        s_info = cache.get(token_hash) or cache.get(token)
+        loaded_from_cloud = False
+        if not s_info:
+            s_info = cls._get_session_from_cloud(token_hash)
+            loaded_from_cloud = bool(s_info)
+
+        if isinstance(s_info, dict):
+            login_at = float(s_info.get("login_at", 0) or 0)
+            if now - login_at < SESSION_DURATION_SECONDS:
+                valid_acc, matched_acc = cls._validate_session_against_account(s_info)
+                if valid_acc and matched_acc:
+                    role = "SUPER_ADMIN" if matched_acc["username"].lower() == SUPER_ADMIN_USERNAME.lower() else "ADMIN"
+                    restored_info = {
+                        "username": matched_acc["username"],
+                        "name": matched_acc.get("name", ""),
+                        "role": role,
+                        "login_at": login_at,
+                        "token_hash": token_hash,
+                        "pwd_fp": _password_fingerprint(matched_acc.get("password", ""))
+                    }
+                    st.session_state["auth_user"] = {**restored_info, "token": token}
+                    st.session_state["_cloud_session_backed_up"] = True
+                    if loaded_from_cloud:
+                        cache[token_hash] = restored_info
+                        cls._save_session_cache(cache)
+                    if cls._get_browser_cookie(COOKIE_NAME) != token:
+                        st.session_state["_pending_auth_cookie"] = ("set", token)
+                    return True
+
+        # 만료되었거나 무효화된 토큰 정리
+        if token_hash in cache or token in cache:
+            cache.pop(token_hash, None)
+            cache.pop(token, None)
+            cls._save_session_cache(cache)
+        st.session_state.pop("_auth_cookie_synced_token", None)
+        st.session_state["_pending_auth_cookie"] = ("clear", "")
+        return False
+
+    @classmethod
+    def restore_session_from_browser_bridge(cls) -> bool:
+        """
+        쿠키가 브라우저 정책 등으로 누락되어 미인증 상태인 경우,
+        st.components.v2 브릿지를 통해 localStorage 백업 토큰을 URL 노출 없이 수신해 복원합니다.
+        """
+        try:
+            if st.session_state.get("auth_user"):
+                return True
+            pending = st.session_state.get("_pending_auth_cookie")
+            if isinstance(pending, tuple) and len(pending) >= 1 and pending[0] == "clear":
+                return False
+            if cls._is_valid_hex_token(cls._get_browser_cookie(COOKIE_NAME)):
+                return cls.is_authenticated()
+
+            bridge = cls._get_v2_storage_bridge()
+            if bridge is None:
+                return False
+
+            nonce = st.session_state.get("_auth_bridge_nonce")
+            if not nonce:
+                nonce = secrets.token_hex(8)
+                st.session_state["_auth_bridge_nonce"] = nonce
+
+            res = bridge(
+                key="wl_auth_v2_bridge",
+                data={"nonce": nonce},
+                on_token_change=lambda: None,
+            )
+            bridge_token = str(getattr(res, "token", "") or "").strip() if res is not None else ""
+            if cls._is_valid_hex_token(bridge_token):
+                return cls._restore_session_with_token(bridge_token)
+        except Exception:
+            pass
+        return False
+
+    @classmethod
     def sync_browser_cookie(cls):
         """
-        로그인/로그아웃에 따른 브라우저 쿠키(worklens_session) 동기화 스크립트 출력
-        - about:srcdoc iframe 환경을 고려하여 parent.location.protocol 및 document.referrer로 HTTPS 판별
-        - 쿠키가 실제 브라우저에 반영된 것이 확인되면 렌더링 중단(0px 오버헤드)
+        로그인/로그아웃에 따른 브라우저 쿠키(worklens_session) 및 localStorage 동기화
+        - st.html(unsafe_allow_javascript=True)로 iframe 샌드박스 없이 본문 DOM에서 직접 실행
+        - 쿠키 반영이 확인되거나 clear 패스 완료 시 예약 상태 해제
         """
         cls.ensure_cloud_sync()
 
@@ -1022,62 +1262,32 @@ class AuthManager:
         current_cookie = cls._get_browser_cookie(COOKIE_NAME)
 
         if action == "set" and target_token:
-            if current_cookie == target_token:
+            if current_cookie == target_token or st.session_state.get("_auth_cookie_synced_token") == target_token:
                 st.session_state.pop("_pending_auth_cookie", None)
                 return
             if not cls._is_valid_hex_token(target_token):
                 st.session_state.pop("_pending_auth_cookie", None)
                 return
-            max_age = int(SESSION_DURATION_SECONDS)
-            js_code = f"""
-            <script>
-            (function() {{
-                var isHttps = false;
-                try {{ isHttps = (window.parent.location.protocol === 'https:'); }}
-                catch (e) {{ isHttps = (document.referrer || '').indexOf('https:') === 0; }}
-                var attr = '; path=/; max-age={max_age}' + (isHttps ? '; SameSite=None; Secure' : '; SameSite=Lax');
-                var cookieStr = '{COOKIE_NAME}={target_token}' + attr;
-                try {{ window.parent.document.cookie = cookieStr; }} catch (e) {{}}
-                try {{ document.cookie = cookieStr; }} catch (e) {{}}
-            }})();
-            </script>
-            """
-            components.html(js_code, height=0, width=0)
+            script_html = cls._build_cookie_sync_script("set", target_token)
+            if script_html:
+                cls._exec_browser_script(script_html)
+                st.session_state["_auth_cookie_synced_token"] = target_token
+            st.session_state.pop("_pending_auth_cookie", None)
 
         elif action == "clear":
-            if not current_cookie:
-                st.session_state.pop("_pending_auth_cookie", None)
-                return
-            js_code = f"""
-            <script>
-            (function() {{
-                var isHttps = false;
-                try {{ isHttps = (window.parent.location.protocol === 'https:'); }}
-                catch (e) {{ isHttps = (document.referrer || '').indexOf('https:') === 0; }}
-                var base = '{COOKIE_NAME}=; path=/; max-age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT';
-                var variants = [
-                    base + (isHttps ? '; SameSite=None; Secure' : '; SameSite=Lax'),
-                    base + '; SameSite=Lax'
-                ];
-                for (var i = 0; i < variants.length; i++) {{
-                    try {{ window.parent.document.cookie = variants[i]; }} catch (e) {{}}
-                    try {{ document.cookie = variants[i]; }} catch (e) {{}}
-                }}
-            }})();
-            </script>
-            """
-            components.html(js_code, height=0, width=0)
+            cls._exec_browser_script(cls._build_cookie_sync_script("clear"))
+            # 쿠키가 비어 있더라도 localStorage 삭제 스크립트를 1회 실행한 뒤 대기 상태 정리
+            st.session_state.pop("_auth_cookie_synced_token", None)
+            st.session_state.pop("_pending_auth_cookie", None)
 
     @classmethod
     def is_authenticated(cls) -> bool:
         """현재 사용자가 유효 기간(기본 7일) 내에 로그인된 유효한 사용자인지 검증 및 자동 복원"""
         now = time.time()
 
-        # URL에 혹시 남아 있을 수 있는 레거시 session_token 파라미터는 즉시 추출 후 주소창에서 무조건 제거
-        query_token = ""
+        # URL에 혹시 남아 있을 수 있는 레거시 session_token 파라미터는 세션 고정 공격 방지를 위해 복원에 쓰지 않고 주소창에서만 제거
         try:
             if "session_token" in st.query_params:
-                query_token = str(st.query_params.get("session_token", "") or "").strip()
                 del st.query_params["session_token"]
         except Exception:
             pass
@@ -1102,7 +1312,11 @@ class AuthManager:
                         st.session_state["auth_user"] = auth_info
 
                     if token and cls._is_valid_hex_token(token):
-                        if cls._get_browser_cookie(COOKIE_NAME) != token and "_pending_auth_cookie" not in st.session_state:
+                        if (
+                            cls._get_browser_cookie(COOKIE_NAME) != token
+                            and st.session_state.get("_auth_cookie_synced_token") != token
+                            and "_pending_auth_cookie" not in st.session_state
+                        ):
                             st.session_state["_pending_auth_cookie"] = ("set", token)
                         if token_hash and not st.session_state.get("_cloud_session_backed_up"):
                             cls._save_session_to_cloud(token_hash, auth_info)
@@ -1117,50 +1331,10 @@ class AuthManager:
         if isinstance(pending, tuple) and len(pending) >= 1 and pending[0] == "clear":
             return False
 
-        # 2. 브라우저 쿠키(worklens_session) 또는 1회성 레거시 쿼리 토큰으로 세션 복원
-        token = cls._get_browser_cookie(COOKIE_NAME) or query_token
+        # 2. 브라우저 쿠키(worklens_session)만으로 세션 복원 (URL 쿼리 파라미터 복원 비활성화)
+        token = cls._get_browser_cookie(COOKIE_NAME)
         if cls._is_valid_hex_token(token):
-            token_hash = cls._hash_token(token)
-            if token_hash == st.session_state.get("_logged_out_token_hash"):
-                return False
-
-            # 로컬 캐시 조회 -> 미존재 시(컨테이너 재부팅 등) Supabase -99994 클라우드 슬롯 조회
-            cache = cls._load_session_cache()
-            s_info = cache.get(token_hash) or cache.get(token)
-            loaded_from_cloud = False
-            if not s_info:
-                s_info = cls._get_session_from_cloud(token_hash)
-                loaded_from_cloud = bool(s_info)
-
-            if isinstance(s_info, dict):
-                login_at = float(s_info.get("login_at", 0) or 0)
-                if now - login_at < SESSION_DURATION_SECONDS:
-                    valid_acc, matched_acc = cls._validate_session_against_account(s_info)
-                    if valid_acc and matched_acc:
-                        role = "SUPER_ADMIN" if matched_acc["username"].lower() == SUPER_ADMIN_USERNAME.lower() else "ADMIN"
-                        restored_info = {
-                            "username": matched_acc["username"],
-                            "name": matched_acc.get("name", ""),
-                            "role": role,
-                            "login_at": login_at,
-                            "token_hash": token_hash,
-                            "pwd_fp": _password_fingerprint(matched_acc.get("password", ""))
-                        }
-                        st.session_state["auth_user"] = {**restored_info, "token": token}
-                        st.session_state["_cloud_session_backed_up"] = True
-                        if loaded_from_cloud:
-                            cache[token_hash] = restored_info
-                            cls._save_session_cache(cache)
-                        if cls._get_browser_cookie(COOKIE_NAME) != token:
-                            st.session_state["_pending_auth_cookie"] = ("set", token)
-                        return True
-
-            # 만료되었거나 무효화된 토큰 쿠키 정리
-            if token_hash in cache or token in cache:
-                cache.pop(token_hash, None)
-                cache.pop(token, None)
-                cls._save_session_cache(cache)
-            st.session_state["_pending_auth_cookie"] = ("clear", "")
+            return cls._restore_session_with_token(token, now=now)
 
         return False
 
@@ -1366,10 +1540,12 @@ class AuthManager:
                 cls._save_session_cache(cache)
 
         if token_hash:
+            cls._revoke_token_hash(token_hash)
             cls._delete_session_from_cloud(token_hash)
             st.session_state["_logged_out_token_hash"] = token_hash
 
         st.session_state.pop("_cloud_session_backed_up", None)
+        st.session_state.pop("_auth_cookie_synced_token", None)
         st.session_state["_pending_auth_cookie"] = ("clear", "")
 
         try:

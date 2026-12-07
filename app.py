@@ -1,4 +1,4 @@
-# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 15:52 (Pre-sync vault auto_unlock_scope + relock & security hardening for weekly reports)
+# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 16:05 (Fix F5 session persistence via direct st.html cookies/Partitioned + v2 localStorage bridge)
 import os
 import sys
 from pathlib import Path

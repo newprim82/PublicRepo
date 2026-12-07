@@ -307,6 +307,81 @@ class TestAuthSecurity(unittest.TestCase):
         all_usernames = [a["username"].lower() for a in AuthManager.get_all_accounts(force_reload=True)]
         self.assertNotIn("kim_admin", all_usernames)
 
+    def test_v2_bridge_restore_and_direct_cookie_sync_script(self):
+        """
+        1) 브라우저 쿠키가 누락된 환경(F5)에서도 v2 브릿지 토큰 수신 시 클라우드(-99994) 검증 후 세션 복원
+        2) sync_browser_cookie()가 set 시 SameSite/Partitioned/localStorage 스크립트를 실행하고,
+           clear 시 쿠키가 비어 있더라도 localStorage 삭제 스크립트를 1회 실행 후 예약 해제
+        3) 로그아웃 직후 무효 토큰 브릿지 재전달 시 좀비 복원 차단
+        """
+        from unittest.mock import MagicMock
+
+        succ, _ = AuthManager.login_with_status("newprim", "admin1234!")
+        self.assertTrue(succ)
+        token = st.session_state["auth_user"]["token"]
+
+        # sync_browser_cookie("set") 검증 (st.html direct DOM execution)
+        captured_html = []
+        with patch.object(AuthManager, "_get_browser_cookie", return_value=""), \
+             patch.object(am.st, "html", side_effect=lambda body, **kw: captured_html.append((body, kw))):
+            AuthManager.sync_browser_cookie()
+
+        self.assertEqual(len(captured_html), 1)
+        set_script, set_kw = captured_html[0]
+        self.assertTrue(set_kw.get("unsafe_allow_javascript"))
+        self.assertIn(token, set_script)
+        self.assertIn("Partitioned", set_script)
+        self.assertIn("localStorage.setItem", set_script)
+
+        # F5 새로고침 + 쿠키 누락 시뮬레이션 -> v2 브릿지에서 localStorage 토큰 전달
+        st.session_state.clear()
+        if self.session_json.exists():
+            self.session_json.unlink()
+
+        fake_bridge = MagicMock(return_value=MagicMock(token=token))
+        with patch.object(AuthManager, "_get_browser_cookie", return_value=""), \
+             patch.object(AuthManager, "_get_v2_storage_bridge", return_value=fake_bridge):
+            restored = AuthManager.restore_session_from_browser_bridge()
+            self.assertTrue(restored)
+            self.assertTrue(AuthManager.is_authenticated())
+            self.assertEqual(AuthManager.get_current_user(), "newprim")
+            self.assertEqual(st.session_state.get("_pending_auth_cookie"), ("set", token))
+
+        # 로그아웃 후 clear 스크립트가 쿠키 없음 상태에서도 localStorage 삭제를 위해 1회 실행되어야 함
+        AuthManager.logout()
+        captured_clear = []
+        with patch.object(AuthManager, "_get_browser_cookie", return_value=""), \
+             patch.object(am.st, "html", side_effect=lambda body, **kw: captured_clear.append(body)):
+            AuthManager.sync_browser_cookie()
+
+        self.assertEqual(len(captured_clear), 1)
+        self.assertIn("localStorage.removeItem", captured_clear[0])
+        self.assertNotIn("_pending_auth_cookie", st.session_state)
+
+        # 로그아웃된 토큰이 브릿지로 재전달되어도(심지어 F5로 session_state가 초기화되고 클라우드 삭제가 누락되어도) 좀비 복원 차단
+        st.session_state.clear()
+        with patch.object(AuthManager, "_get_browser_cookie", return_value=""), \
+             patch.object(AuthManager, "_get_v2_storage_bridge", return_value=fake_bridge):
+            self.assertFalse(AuthManager.restore_session_from_browser_bridge())
+            self.assertFalse(AuthManager.is_authenticated())
+            self.assertEqual(st.session_state.get("_pending_auth_cookie"), ("clear", ""))
+
+        # _build_cookie_sync_script 비정상 토큰 인젝션 차단 & create_account HTML 특수문자 차단 검증
+        self.assertEqual(AuthManager._build_cookie_sync_script("set", "bad';alert(1);//"), "")
+        ok_bad_user, msg_bad_user = AuthManager.create_account("<script>x</script>", "pass1234", name="Bad")
+        self.assertFalse(ok_bad_user)
+        self.assertIn("사용할 수 없습니다", msg_bad_user)
+
+        # URL 쿼리 파라미터 session_token 세션 고정(Session Fixation) 비활성화 검증
+        ok_new, _ = AuthManager.login_with_status("newprim", "admin1234!")
+        self.assertTrue(ok_new)
+        fresh_tok = st.session_state["auth_user"]["token"]
+        st.session_state.clear()
+        st.query_params["session_token"] = fresh_tok
+        with patch.object(AuthManager, "_get_browser_cookie", return_value=""):
+            self.assertFalse(AuthManager.is_authenticated())
+        self.assertNotIn("session_token", st.query_params)
+
 
 if __name__ == "__main__":
     unittest.main()

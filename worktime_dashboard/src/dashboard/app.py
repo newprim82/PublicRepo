@@ -13,6 +13,7 @@ if str(_project_root) not in sys.path:
     sys.path.insert(0, str(_project_root))
 
 import io
+import html
 import time
 import importlib
 import warnings
@@ -116,7 +117,7 @@ def clear_all_web_caches():
                     pass
 
 # 버전 변경 및 빌드 갱신 시 Streamlit Cloud 및 접속 세션 캐시 자동 무효화 (최신 반영 100% 보장)
-DEPLOY_BUILD_ID = "20261207_1552_WEEKLY_EMAIL_VAULT_AUTO_UNLOCK"
+DEPLOY_BUILD_ID = "20261207_1605_AUTH_COOKIE_V2_BRIDGE"
 if st.session_state.get("_applied_app_version") != APP_VERSION or st.session_state.get("_applied_deploy_build_id") != DEPLOY_BUILD_ID:
     st.session_state["_applied_app_version"] = APP_VERSION
     st.session_state["_applied_deploy_build_id"] = DEPLOY_BUILD_ID
@@ -659,6 +660,11 @@ def main():
         render_sidebar_status_widget(initial_ms)
         st.markdown('<div style="height: 50px;"></div>', unsafe_allow_html=True)
 
+        _pending_cookie = st.session_state.get("_pending_auth_cookie")
+        if isinstance(_pending_cookie, tuple) and len(_pending_cookie) >= 1 and _pending_cookie[0] == "clear":
+            AuthManager.sync_browser_cookie()
+
+        AuthManager.restore_session_from_browser_bridge()
         is_auth = AuthManager.is_authenticated()
 
         # 1. ⚙️ 관리 (로그인 시 노출)
@@ -912,12 +918,15 @@ def main():
             current_admin = AuthManager.get_current_user() or "newprim"
             role_label = "Super Admin" if AuthManager.is_super_admin() else "Admin"
             avatar_char = current_admin[0].upper() if current_admin else "A"
+            safe_admin = html.escape(str(current_admin))
+            safe_avatar = html.escape(str(avatar_char))
+            safe_role = html.escape(str(role_label))
             st.markdown(f"""
             <div class="sb-user-card">
-                <div class="sb-user-avatar">{avatar_char}</div>
+                <div class="sb-user-avatar">{safe_avatar}</div>
                 <div>
-                    <div class="sb-user-name">{current_admin}</div>
-                    <div class="sb-user-role">{role_label} 권한</div>
+                    <div class="sb-user-name">{safe_admin}</div>
+                    <div class="sb-user-role">{safe_role} 권한</div>
                 </div>
             </div>
             """, unsafe_allow_html=True)
