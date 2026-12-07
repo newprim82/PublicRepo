@@ -1063,3 +1063,83 @@ def generate_authors_zip_bundle(
             )
             zf.writestr(f"업적요약_{year}년_{period_name}_{clean_name}.xlsx", xlsx_bytes)
     return buf.getvalue()
+
+
+def build_team_author_groups(
+    df_year: pd.DataFrame,
+    team_mappings: Optional[Dict[str, str]] = None,
+    ordered_teams: Optional[List[str]] = None,
+) -> Dict[str, List[str]]:
+    """
+    연도 데이터에서 실적이 존재하는 작성자를 팀별로 묶어
+    드랍다운용 팀 프리셋 매핑({'🏢 [팀] 기술1팀 (8명)': ['강성민', ...]}) 반환.
+    """
+    if df_year is None or df_year.empty:
+        return {}
+
+    non_persons = {"", "공통", "(비어 있음)", "nan", "None", "-"}
+    work = df_year.copy()
+    work["author_name"] = work["author_name"].fillna("").astype(str).str.strip()
+    work = work[~work["author_name"].isin(non_persons)]
+    if work.empty:
+        return {}
+
+    by_norm_key: Dict[str, Dict[str, Any]] = {}
+    for a_name in sorted(work["author_name"].unique()):
+        sub = work[work["author_name"] == a_name]
+        raw_dept = str(sub["author_dept"].iloc[0]) if ("author_dept" in sub.columns and not sub.empty) else ""
+        resolved = resolve_worker_team(a_name, raw_dept, team_mappings)
+        if not resolved or resolved in ("미지정", "미배정"):
+            continue
+        t_key = normalize_team_key(resolved)
+        if t_key not in by_norm_key:
+            by_norm_key[t_key] = {"display": resolved, "members": []}
+        by_norm_key[t_key]["members"].append(a_name)
+
+    order_rank: Dict[str, int] = {}
+    if ordered_teams:
+        for idx, t_name in enumerate(ordered_teams):
+            order_rank.setdefault(normalize_team_key(t_name), idx)
+
+    sorted_items = sorted(
+        by_norm_key.items(),
+        key=lambda kv: (order_rank.get(kv[0], 9999), kv[1]["display"]),
+    )
+
+    result: Dict[str, List[str]] = {}
+    for _, info in sorted_items:
+        members = sorted(set(info["members"]))
+        if not members:
+            continue
+        compact_name = re.sub(r"\s+", "", info["display"])
+        label = f"🏢 [팀] {compact_name} ({len(members)}명)"
+        result[label] = members
+    return result
+
+
+def expand_selected_author_tokens(
+    selected_tokens: List[str],
+    team_author_map: Dict[str, List[str]],
+) -> Tuple[List[str], List[str]]:
+    """
+    드랍다운 선택 토큰(팀 프리셋 + 개별 이름)을 중복 없는 작성자 실명 목록과 선택 팀명 목록으로 전개.
+    """
+    expanded: List[str] = []
+    seen = set()
+    picked_teams: List[str] = []
+
+    for tok in selected_tokens or []:
+        if tok in team_author_map:
+            m_clean = re.match(r"^🏢\s*\[팀\]\s*(.+?)\s*\(\d+명\)$", tok)
+            picked_teams.append(m_clean.group(1) if m_clean else tok)
+            for member in team_author_map[tok]:
+                if member not in seen:
+                    seen.add(member)
+                    expanded.append(member)
+        else:
+            name = str(tok or "").strip()
+            if name and name not in seen:
+                seen.add(name)
+                expanded.append(name)
+
+    return sorted(expanded), picked_teams

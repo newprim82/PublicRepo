@@ -19,6 +19,8 @@ from ...services.tech_support_fee_service import (
 from ...services.tech_support_report_service import (
     PERIOD_LABELS,
     _prepare_report_dataframe,
+    build_team_author_groups,
+    expand_selected_author_tokens,
     generate_author_achievement_excel,
     generate_authors_zip_bundle,
     generate_team_achievement_excel,
@@ -218,21 +220,34 @@ def _render_report_generator_fragment(df_db: pd.DataFrame, existing_months: List
     col_author, col_team = st.columns(2, gap="medium")
 
     # 1) 좌측 독립 칸: 👤 작성자 기준 보고서
+    team_author_map = build_team_author_groups(
+        year_df,
+        team_mappings=team_mappings,
+        ordered_teams=TeamService.get_all_teams(),
+    )
+    author_dropdown_options = list(team_author_map.keys()) + valid_authors
+
     with col_author:
         with st.container(border=True):
             st.markdown("##### 👤 작성자 기준 보고서")
-            st.caption("1명 선택 시 `[업적요약] + [전체내역]` 엑셀, 2명 이상 선택 시 개인별 파일 ZIP 묶음을 다운로드합니다.")
-            sel_rep_authors = st.multiselect(
-                "작성자 선택",
-                options=valid_authors,
+            st.caption("1명 선택 시 `[업적요약] + [전체내역]` 엑셀, 팀 또는 2명 이상 선택 시 개인별 파일 ZIP 묶음을 다운로드합니다.")
+            sel_author_tokens = st.multiselect(
+                "작성자 또는 팀 선택",
+                options=author_dropdown_options,
                 default=[],
-                placeholder="작성자를 선택하세요",
+                placeholder="작성자 이름 또는 팀(예: 기술1팀)을 선택하세요",
                 key="tsf_rep_authors",
             )
+            sel_rep_authors, picked_teams = expand_selected_author_tokens(sel_author_tokens, team_author_map)
 
             if not sel_rep_authors:
-                st.info("위에서 작성자를 선택하면 실적 요약과 다운로드 버튼이 나타납니다.")
+                st.info("위에서 작성자 또는 팀을 선택하면 실적 요약과 다운로드 버튼이 나타납니다.")
             else:
+                if picked_teams or len(sel_rep_authors) > 1:
+                    preview_names = ", ".join(sel_rep_authors[:12]) + (f" 외 {len(sel_rep_authors) - 12}명" if len(sel_rep_authors) > 12 else "")
+                    team_tag_txt = f" ({', '.join(picked_teams)})" if picked_teams else ""
+                    st.caption(f"📌 선택된 작성자 **{len(sel_rep_authors)}명**{team_tag_txt}: {preview_names}")
+
                 df_prev, _, max_m = _prepare_report_dataframe(
                     df_db, sel_year, period_key, team_mappings=team_mappings,
                     author_name=sel_rep_authors[0] if len(sel_rep_authors) == 1 else None,
@@ -257,7 +272,7 @@ def _render_report_generator_fragment(df_db: pd.DataFrame, existing_months: List
                 </div>
                 """, unsafe_allow_html=True)
 
-                if len(sel_rep_authors) == 1:
+                if len(sel_rep_authors) == 1 and not picked_teams:
                     target_a = sel_rep_authors[0]
                     rep_bytes = _cached_author_report(
                         db_sig, target_a, sel_year, period_key, b_target_int,
@@ -275,10 +290,14 @@ def _render_report_generator_fragment(df_db: pd.DataFrame, existing_months: List
                     zip_bytes = _cached_authors_zip(
                         db_sig, tuple(sel_rep_authors), sel_year, period_key, b_target_int,
                     )
+                    if len(picked_teams) == 1 and len(sel_author_tokens) == 1:
+                        zip_fname = f"업적요약_{sel_year}년_{p_label}_{picked_teams[0]}_개인별({len(sel_rep_authors)}명).zip"
+                    else:
+                        zip_fname = f"업적요약_{sel_year}년_{p_label}_{len(sel_rep_authors)}명.zip"
                     st.download_button(
                         label=f"📦 {len(sel_rep_authors)}명 개인별 업적 요약 ZIP 다운로드",
                         data=zip_bytes,
-                        file_name=f"업적요약_{sel_year}년_{p_label}_{len(sel_rep_authors)}명.zip",
+                        file_name=zip_fname,
                         mime="application/zip",
                         type="primary",
                         use_container_width=True,

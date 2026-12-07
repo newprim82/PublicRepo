@@ -13,6 +13,8 @@ from src.config import config
 from src.database.supabase_client import DatabaseManager
 from src.services.tech_support_fee_service import parse_tech_support_excel
 from src.services.tech_support_report_service import (
+    build_team_author_groups,
+    expand_selected_author_tokens,
     generate_author_achievement_excel,
     generate_authors_zip_bundle,
     generate_team_achievement_excel,
@@ -335,6 +337,21 @@ class TestTechSupportReport(unittest.TestCase):
             self.assertEqual(len(names), 2)
             self.assertTrue(any("홍길동.xlsx" in n for n in names))
             self.assertTrue(any("이순신.xlsx" in n for n in names))
+
+    def test_team_preset_expansion_and_dedup(self):
+        df = _build_sample_db_df()
+        team_map = {"홍길동": "기술 1팀", "이순신": "기술 1팀"}
+        groups = build_team_author_groups(df, team_mappings=team_map, ordered_teams=["기술 1팀"])
+        self.assertIn("🏢 [팀] 기술1팀 (2명)", groups)
+        self.assertEqual(groups["🏢 [팀] 기술1팀 (2명)"], ["이순신", "홍길동"])
+
+        # 팀 프리셋 + 중복 개별 작성자 혼합 시 중복 제거 전개 검증
+        expanded, picked_teams = expand_selected_author_tokens(
+            ["🏢 [팀] 기술1팀 (2명)", "홍길동"],
+            groups,
+        )
+        self.assertEqual(expanded, ["이순신", "홍길동"])
+        self.assertEqual(picked_teams, ["기술1팀"])
 
 
 if __name__ == "__main__":
