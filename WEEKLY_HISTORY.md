@@ -130,10 +130,11 @@
 
 <!-- AUTO-WEEKLY-START -->
 ### `2026-W50 (2026-12-07 ~ 12-13)`
-- **작업 요약**: 커밋 3건 (2026-12-07)
-- **버전 업**: `DEPLOY_BUILD_ID=20261207_1530_PERF_OPTIMIZATION` (`ceb7692`)
+- **작업 요약**: 커밋 4건 (2026-12-07)
+- **버전 업**: `DEPLOY_BUILD_ID=20261207_1530_PERF_OPTIMIZATION` (`ceb7692`), `DEPLOY_BUILD_ID=20261207_1552_WEEKLY_EMAIL_VAULT_AUTO_UNLOCK` (`b125da2`)
 - **신규 기능**:
   - `2b289c1` feat(docs): add WEEKLY_HISTORY.md weekly archive and GitHub Actions auto-updater (12-07 12:42)
+  - `b125da2` feat(security): auto-unlock cost vault before report sync with immediate relock and thread-safe isolation (12-07 15:52)
 - **성능·구조 개선**:
   - `ceb7692` perf(dashboard): eliminate redundant reloads & vault HTTP calls, vectorize sync/tagging, and lazy-load views (12-07 15:29)
 - **테스트·문서·기타**:
