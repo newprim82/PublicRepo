@@ -2,6 +2,7 @@ import html
 import io
 import re
 from datetime import datetime, timezone, timedelta
+from typing import List, Optional
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components

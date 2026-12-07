@@ -1,7 +1,7 @@
 import re
 import functools
 import pandas as pd
-from typing import Optional
+from typing import Optional, Tuple
 
 # 대표 고객사 정규화 매핑 사전
 EXACT_MAPPINGS = {

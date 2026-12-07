@@ -293,6 +293,70 @@ class TestEmailAutoSchedule(unittest.TestCase):
         self.assertEqual(c_df.iloc[0]["고객사명"], "IM뱅크")
         self.assertEqual(float(c_df.iloc[0]["총 투입공수(h)"]), 18.0)
 
+    def test_all_src_modules_have_valid_typing_imports_for_py311(self):
+        """GitHub Actions(Python 3.11)에서 typing 미임포트로 NameError 크래시가 발생하지 않도록 src 전수 AST 검증"""
+        import ast
+        from pathlib import Path
+
+        typing_names = {"Any", "Dict", "List", "Optional", "Tuple", "Union", "Set", "Callable", "Sequence", "Iterable"}
+        src_root = Path(__file__).resolve().parent.parent / "src"
+        violations = []
+
+        for pyf in sorted(src_root.rglob("*.py")):
+            tree = ast.parse(pyf.read_text(encoding="utf-8", errors="ignore"))
+            has_future = any(
+                isinstance(n, ast.ImportFrom) and n.module == "__future__" and any(a.name == "annotations" for a in n.names)
+                for n in ast.walk(tree)
+            )
+            if has_future:
+                continue
+            imported = set()
+            for n in ast.walk(tree):
+                if isinstance(n, ast.ImportFrom):
+                    for a in n.names:
+                        imported.add(a.asname or a.name)
+                elif isinstance(n, ast.Import):
+                    for a in n.names:
+                        imported.add(a.asname or a.name)
+                elif isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                    imported.add(n.name)
+            missing = set()
+            for n in ast.walk(tree):
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    ann_nodes = [a.annotation for a in n.args.args + n.args.kwonlyargs if a.annotation]
+                    if n.returns:
+                        ann_nodes.append(n.returns)
+                    for an in ann_nodes:
+                        for sub in ast.walk(an):
+                            if isinstance(sub, ast.Name) and sub.id in typing_names and sub.id not in imported:
+                                missing.add(sub.id)
+            if missing:
+                violations.append(f"{pyf.relative_to(src_root)}: {sorted(missing)}")
+
+        self.assertEqual(violations, [], f"Python 3.11 typing 미임포트 감지: {violations}")
+
+    def test_collector_backup_email_window_defers_to_github_actions(self):
+        """월요일 08:10에는 GitHub Actions 우선 발송을 위해 수집기 PC가 건너뛰고, 09:35 미발송 시에만 백업 발송"""
+        from src.collector import kakao_auto_collector as kac
+        from src.services.email_sender import EmailSender
+
+        kac._last_weekly_email_check_date = ""
+        mon_0810 = datetime(2026, 12, 7, 8, 10, 0, tzinfo=KST)
+        mon_0935 = datetime(2026, 12, 7, 9, 35, 0, tzinfo=KST)
+
+        with patch.object(kac, "get_current_kst_time", return_value=mon_0810), \
+             patch.object(EmailDispatchService, "has_weekly_auto_dispatched_this_week", return_value=False), \
+             patch.object(EmailSender, "send_weekly_report", return_value=(True, "ok")) as mock_send:
+            kac.check_and_run_scheduled_emails()
+            mock_send.assert_not_called()
+
+        with patch.object(kac, "get_current_kst_time", return_value=mon_0935), \
+             patch.object(EmailDispatchService, "has_weekly_auto_dispatched_this_week", return_value=False), \
+             patch.object(EmailScheduleService, "get_active_recipient_emails", return_value=["test@example.com"]), \
+             patch.object(EmailSender, "send_weekly_report", return_value=(True, "ok")) as mock_send:
+            kac.check_and_run_scheduled_emails()
+            mock_send.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

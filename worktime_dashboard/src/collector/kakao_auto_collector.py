@@ -422,17 +422,19 @@ _last_monthly_email_check_month: str = ""
 
 def check_and_run_scheduled_emails():
     """
-    📬 주간(매주 월요일 08:00~11:59 KST) 및 월간(매월 1일 08:00~11:59 KST) 정기 메일 자동 발송 백업 스케줄러
-    - GitHub Actions와 이중화 동작하며, Supabase 클라우드 발송 이력 기반으로 중복 발송을 100% 원천 차단합니다.
+    📬 주간(매주 월요일 09:30~11:59 KST) 및 월간(매월 1일 09:30~11:59 KST) 정기 메일 백업 스케줄러
+    - 08:00 KST GitHub Actions(항상 최신 main 코드)가 우선 발송하며, 클라우드 미발송 시에만 09:30 이후 백업 발송합니다.
+    - Supabase 클라우드 발송 이력 기반으로 중복 발송을 100% 원천 차단합니다.
     """
     global _last_weekly_email_check_date, _last_monthly_email_check_month
     try:
         now_kst = get_current_kst_time()
         today_str = now_kst.strftime("%Y-%m-%d")
         ym_str = now_kst.strftime("%Y-%m")
+        in_backup_window = (now_kst.hour == 9 and now_kst.minute >= 30) or (10 <= now_kst.hour < 12)
 
-        # 1. 주간 정기 자동 발송 (매주 월요일 08:00 ~ 11:59 KST)
-        if now_kst.weekday() == 0 and 8 <= now_kst.hour < 12 and _last_weekly_email_check_date != today_str:
+        # 1. 주간 정기 자동 발송 백업 (매주 월요일 09:30 ~ 11:59 KST)
+        if now_kst.weekday() == 0 and in_backup_window and _last_weekly_email_check_date != today_str:
             from ..services.email_dispatch_service import EmailDispatchService
             from ..services.email_schedule_service import EmailScheduleService
             from ..services.email_sender import EmailSender
@@ -441,7 +443,7 @@ def check_and_run_scheduled_emails():
             else:
                 active_emails = EmailScheduleService.get_active_recipient_emails()
                 if active_emails:
-                    log_trace(f"[📬 주간 정기 메일 자동 발송 가동] 대상: {', '.join(active_emails)}")
+                    log_trace(f"[📬 주간 정기 메일 백업 발송 가동] 대상: {', '.join(active_emails)}")
                     ok, msg = EmailSender.send_weekly_report(
                         recipient_emails=active_emails,
                         sender_email=config.SMTP_SENDER_EMAIL,
@@ -453,8 +455,8 @@ def check_and_run_scheduled_emails():
                     if ok:
                         _last_weekly_email_check_date = today_str
 
-        # 2. 월간 팀 전월 엑셀 원장 정기 발송 (매월 1일 08:00 ~ 11:59 KST)
-        if now_kst.day == 1 and 8 <= now_kst.hour < 12 and _last_monthly_email_check_month != ym_str:
+        # 2. 월간 팀 전월 엑셀 원장 정기 발송 백업 (매월 1일 09:30 ~ 11:59 KST)
+        if now_kst.day == 1 and in_backup_window and _last_monthly_email_check_month != ym_str:
             from ..services.monthly_worklog_service import MonthlyWorklogService
             target_month = MonthlyWorklogService.get_previous_month(now_kst)
             cfg = MonthlyWorklogService.get_team_config("기술 1팀")

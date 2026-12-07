@@ -6,7 +6,7 @@ from email.mime.text import MIMEText
 from email.mime.application import MIMEApplication
 from email.utils import make_msgid, formatdate
 from email.header import Header
-from typing import List, Union, Tuple, Optional
+from typing import Any, Dict, List, Union, Tuple, Optional
 from datetime import datetime
 
 from .email_report_service import EmailReportService
