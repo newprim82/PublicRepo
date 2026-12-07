@@ -443,7 +443,7 @@
             color: #075985 !important;
             font-weight: 700 !important;
         }
-        /* success (초록색 배경) -> 모든 환경에서 100% 선명한 흰색 텍스트 (#ffffff) */
+        /* success (연초록 배경) -> 라이트 테마 고대비 짙은 그린 텍스트 (#14532d) */
         div[data-testid="stAlert"]:has([data-testid="stAlertContentSuccess"]),
         div[data-testid="stAlert"] [data-testid="stAlertContentSuccess"],
         div[data-testid="stAlert"] [data-testid="stAlertContentSuccess"] *,
@@ -452,16 +452,14 @@
         div[data-testid="stAlert"]:has([data-testid="stAlertContentSuccess"]) strong,
         div[data-testid="stAlert"]:has([data-testid="stAlertContentSuccess"]) b,
         div[data-testid="stAlert"]:has([data-testid="stAlertContentSuccess"]) em {
-            color: #ffffff !important;
+            color: #14532d !important;
             font-weight: 700 !important;
         }
         div[data-testid="stDialog"] div[data-testid="stAlert"]:has([data-testid="stAlertContentSuccess"]) *,
         div[role="dialog"] div[data-testid="stAlert"]:has([data-testid="stAlertContentSuccess"]) *,
         div[data-baseweb="modal"] div[data-testid="stAlert"]:has([data-testid="stAlertContentSuccess"]) *,
-        div[data-testid="stDialog"] div[data-testid="stAlertContentSuccess"] *,
-        .email-send-result-card,
-        .email-send-result-card * {
-            color: #ffffff !important;
+        div[data-testid="stDialog"] div[data-testid="stAlertContentSuccess"] * {
+            color: #14532d !important;
             font-weight: 700 !important;
         }
         /* error (빨간색 배경) -> 짙은 레드 텍스트 */
@@ -1530,7 +1528,7 @@
             transition: none !important;
         }
 
-        /* 🏛️ 팝업 모달 다이얼로그 (@st.dialog) 제목 및 닫기 버튼 흰색 스타일링 */
+        /* 🏛️ 팝업 모달 다이얼로그 (@st.dialog) 제목 및 닫기 버튼 고대비 어두운 스타일링 */
         div[data-testid="stDialog"] h1,
         div[data-testid="stDialog"] h2,
         div[data-testid="stDialog"] h3,
@@ -1550,9 +1548,9 @@
         div[data-baseweb="modal"] h3,
         div[data-baseweb="modal"] header,
         div[data-baseweb="modal"] header * {
-            color: #ffffff !important;
+            color: #0f172a !important;
             font-weight: 800 !important;
-            fill: #ffffff !important;
+            fill: #0f172a !important;
         }
         div[data-testid="stDialog"] h1 *,
         div[data-testid="stDialog"] h2 *,
@@ -1560,20 +1558,20 @@
         div[role="dialog"] h1 *,
         div[role="dialog"] h2 *,
         div[role="dialog"] h3 * {
-            color: #ffffff !important;
-            fill: #ffffff !important;
+            color: #0f172a !important;
+            fill: #0f172a !important;
         }
         div[data-testid="stDialog"] button[aria-label="Close"],
         div[data-testid="stDialog"] button[data-testid="stBaseButton-header"],
         div[role="dialog"] button[aria-label="Close"],
         div[role="dialog"] button[data-testid="stBaseButton-header"],
         div[data-baseweb="modal"] button[aria-label="Close"] {
-            color: #ffffff !important;
+            color: #334155 !important;
         }
         div[data-testid="stDialog"] button[aria-label="Close"] svg,
         div[role="dialog"] button[aria-label="Close"] svg {
-            fill: #ffffff !important;
-            stroke: #ffffff !important;
+            fill: #334155 !important;
+            stroke: #334155 !important;
         }
 
         /* 🏛️ 드롭다운 팝오버 및 셀렉트박스 옵션 가독성 */

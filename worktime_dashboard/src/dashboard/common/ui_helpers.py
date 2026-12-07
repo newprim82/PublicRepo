@@ -96,7 +96,7 @@ def strip_tz(df):
 
 
 def inject_dialog_title_style():
-    """모달 팝업 내부에서 상단 제목을 선명한 흰색으로 강제 주입"""
+    """모달 팝업(흰색 배경) 내부의 제목, 닫기 버튼, 알림창을 고대비 어두운 텍스트로 보장"""
     st.markdown("""
     <style>
     div[data-testid="stDialog"] h1,
@@ -116,9 +116,9 @@ def inject_dialog_title_style():
     div[data-baseweb="modal"] h1,
     div[data-baseweb="modal"] h2,
     div[data-baseweb="modal"] h3 {
-        color: #ffffff !important;
+        color: #0f172a !important;
         font-weight: 800 !important;
-        fill: #ffffff !important;
+        fill: #0f172a !important;
     }
     div[data-testid="stDialog"] h1 *,
     div[data-testid="stDialog"] h2 *,
@@ -126,12 +126,21 @@ def inject_dialog_title_style():
     div[role="dialog"] h1 *,
     div[role="dialog"] h2 *,
     div[role="dialog"] h3 * {
-        color: #ffffff !important;
-        fill: #ffffff !important;
+        color: #0f172a !important;
+        fill: #0f172a !important;
     }
     div[data-testid="stDialog"] button[aria-label="Close"],
     div[role="dialog"] button[aria-label="Close"] {
-        color: #ffffff !important;
+        color: #334155 !important;
+    }
+    div[data-testid="stDialog"] button[aria-label="Close"] svg,
+    div[role="dialog"] button[aria-label="Close"] svg {
+        fill: #334155 !important;
+        stroke: #334155 !important;
+    }
+    div[data-testid="stDialog"] button[aria-label="Close"]:hover,
+    div[role="dialog"] button[aria-label="Close"]:hover {
+        color: #0f172a !important;
     }
     /* ⚡ 모달 팝업 및 뒷배경 페이드 애니메이션 완전 제거 */
     div[data-baseweb="backdrop"],
@@ -196,7 +205,7 @@ def inject_dialog_title_style():
         text-shadow: none !important;
     }
 
-    /* ✅ 모달 내부 알림창(stAlert / st.success) 글자색 완전 화이트 보장 */
+    /* ✅ 모달 내부 알림창(stAlert) 라이트 배경 고대비 어두운 텍스트 보장 */
     div[data-testid="stDialog"] div[data-testid="stAlert"] *,
     div[role="dialog"] div[data-testid="stAlert"] *,
     div[data-baseweb="modal"] div[data-testid="stAlert"] *,
@@ -204,9 +213,29 @@ def inject_dialog_title_style():
     div[data-testid="stDialog"] div[data-testid="stAlert"] span,
     div[data-testid="stDialog"] div[data-testid="stAlert"] strong,
     div[data-testid="stDialog"] div[data-testid="stAlert"] b {
-        color: #ffffff !important;
-        -webkit-text-fill-color: #ffffff !important;
+        color: #0f172a !important;
+        -webkit-text-fill-color: #0f172a !important;
         font-weight: 700 !important;
+    }
+    div[data-testid="stDialog"] div[data-testid="stAlert"]:has([data-testid="stAlertContentWarning"]) *,
+    div[role="dialog"] div[data-testid="stAlert"]:has([data-testid="stAlertContentWarning"]) * {
+        color: #713f12 !important;
+        -webkit-text-fill-color: #713f12 !important;
+    }
+    div[data-testid="stDialog"] div[data-testid="stAlert"]:has([data-testid="stAlertContentInfo"]) *,
+    div[role="dialog"] div[data-testid="stAlert"]:has([data-testid="stAlertContentInfo"]) * {
+        color: #0c4a6e !important;
+        -webkit-text-fill-color: #0c4a6e !important;
+    }
+    div[data-testid="stDialog"] div[data-testid="stAlert"]:has([data-testid="stAlertContentSuccess"]) *,
+    div[role="dialog"] div[data-testid="stAlert"]:has([data-testid="stAlertContentSuccess"]) * {
+        color: #14532d !important;
+        -webkit-text-fill-color: #14532d !important;
+    }
+    div[data-testid="stDialog"] div[data-testid="stAlert"]:has([data-testid="stAlertContentError"]) *,
+    div[role="dialog"] div[data-testid="stAlert"]:has([data-testid="stAlertContentError"]) * {
+        color: #7f1d1d !important;
+        -webkit-text-fill-color: #7f1d1d !important;
     }
 
     /* 🚨 모달 내부 빨간색 경고창 글자색 보장 */

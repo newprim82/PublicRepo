@@ -150,18 +150,6 @@ def show_weekly_detail_dialog(target_worker: str, df_data: pd.DataFrame, default
             except Exception:
                 pass
 
-            st.markdown("""
-            <style>
-            div[data-testid="stAlert"] *,
-            div[data-testid="stAlert"] p,
-            div[data-testid="stAlert"] span,
-            div[data-testid="stAlert"] strong,
-            div[data-testid="stAlert"] b {
-                color: #ffffff !important;
-                -webkit-text-fill-color: #ffffff !important;
-            }
-            </style>
-            """, unsafe_allow_html=True)
             st.success(
                 f"**보상 휴가 부여 완료: {curr_reward['leave_hours']}시간 ({clean_note})**  \n"
                 f"최종 등록 시각: **{formatted_up_time}** &nbsp;|&nbsp; 부여/등록자: 👤 **{granter_name}**"
@@ -1155,8 +1143,8 @@ def show_email_report_dialog(selected_team: str):
 
     st.markdown(
         f"""
-        <div style="background: rgba(2, 132, 199, 0.15); border: 1px solid rgba(56, 189, 248, 0.3); border-left: 4px solid #38bdf8; padding: 12px 16px; border-radius: 6px; font-size: 13px; color: #FFFFFF !important; line-height: 1.6; margin-bottom: 15px;">
-            📌 현재 화면에서 조회 중인 <b style="color: #38bdf8;">[{period_label}]</b>의 서머리 페이지 모든 내용(핵심 지표, AI 브리핑, 주차별 비교표, 법정근로시간 거버넌스, 고객사 파레토 분석, 전체 팀원 현황, 부서별 집계표)과 <b style="color: #38bdf8;">상세 실적 다중 시트 엑셀 파일</b>을 지정한 메일 주소로 즉시 전송합니다.
+        <div style="background: #f0f9ff; border: 1px solid #bae6fd; border-left: 4px solid #0284c7; padding: 12px 16px; border-radius: 6px; font-size: 13px; color: #0f172a !important; line-height: 1.6; margin-bottom: 15px;">
+            📌 현재 화면에서 조회 중인 <b style="color: #0369a1;">[{period_label}]</b>의 서머리 페이지 모든 내용(핵심 지표, AI 브리핑, 주차별 비교표, 법정근로시간 거버넌스, 고객사 파레토 분석, 전체 팀원 현황, 부서별 집계표)과 <b style="color: #0369a1;">상세 실적 다중 시트 엑셀 파일</b>을 지정한 메일 주소로 즉시 전송합니다.
         </div>
         """,
         unsafe_allow_html=True
@@ -1175,7 +1163,7 @@ def show_email_report_dialog(selected_team: str):
     if auth_list and not unauth_list:
         st.markdown(
             """
-            <div style="background: rgba(22, 163, 74, 0.15); border: 1.5px solid #16a34a; border-left: 5px solid #22c55e; padding: 10px 14px; border-radius: 6px; font-size: 12.5px; color: #dcfce7; margin-top: 4px; margin-bottom: 12px; line-height: 1.5;">
+            <div style="background: #f0fdf4; border: 1.5px solid #86efac; border-left: 5px solid #16a34a; padding: 10px 14px; border-radius: 6px; font-size: 12.5px; color: #14532d; margin-top: 4px; margin-bottom: 12px; line-height: 1.5;">
                 🔒 <b>[보안 인가 완료]</b> 사전 등록된 수신자입니다.<br>
                 <b>💰 예상 비용산정 대시보드 전체(청구금액, 팀원별 정산표, 엑셀 개인장표)</b>가 보고서 본문 및 첨부파일에 안전하게 포함되어 함께 발송됩니다.
             </div>
@@ -1185,10 +1173,10 @@ def show_email_report_dialog(selected_team: str):
     elif auth_list and unauth_list:
         st.markdown(
             f"""
-            <div style="background: rgba(14, 165, 233, 0.15); border: 1.5px solid #0284c7; border-left: 5px solid #38bdf8; padding: 10px 14px; border-radius: 6px; font-size: 12.5px; color: #e0f2fe; margin-top: 4px; margin-bottom: 12px; line-height: 1.55;">
+            <div style="background: #f0f9ff; border: 1.5px solid #7dd3fc; border-left: 5px solid #0284c7; padding: 10px 14px; border-radius: 6px; font-size: 12.5px; color: #0c4a6e; margin-top: 4px; margin-bottom: 12px; line-height: 1.55;">
                 🔀 <b>[스마트 권한별 자동 분할 발송]</b> 수신자 권한에 맞춰 내용이 자동 분기되어 1번에 일괄 전송됩니다.<br>
-                • <b style="color: #38bdf8;">💰 비용산정 포함 대상 ({len(auth_list)}명):</b> <code>{', '.join(auth_list)}</code><br>
-                • <b style="color: #94a3b8;">📋 일반 실적만 발송 ({len(unauth_list)}명):</b> <code>{', '.join(unauth_list)}</code> (비용산정 내용 안전 제외)
+                • <b style="color: #0369a1;">💰 비용산정 포함 대상 ({len(auth_list)}명):</b> <code>{', '.join(auth_list)}</code><br>
+                • <b style="color: #334155;">📋 일반 실적만 발송 ({len(unauth_list)}명):</b> <code>{', '.join(unauth_list)}</code> (비용산정 내용 안전 제외)
             </div>
             """,
             unsafe_allow_html=True
@@ -1196,7 +1184,7 @@ def show_email_report_dialog(selected_team: str):
     else:
         st.markdown(
             f"""
-            <div style="background: rgba(234, 88, 12, 0.15); border: 1.5px solid #ea580c; border-left: 5px solid #f97316; padding: 10px 14px; border-radius: 6px; font-size: 12.5px; color: #ffedd5; margin-top: 4px; margin-bottom: 12px; line-height: 1.5;">
+            <div style="background: #fff7ed; border: 1.5px solid #fdba74; border-left: 5px solid #ea580c; padding: 10px 14px; border-radius: 6px; font-size: 12.5px; color: #7c2d12; margin-top: 4px; margin-bottom: 12px; line-height: 1.5;">
                 📋 <b>[일반 실적 전용 발송]</b> 등록되지 않은 수신자(<code>{', '.join(unauth_list)}</code>)입니다.<br>
                 민감한 재무 정보 보호를 위해 <b>예상 비용산정 대시보드는 제외</b>되고, 일반 업무 실적 Summary만 발송됩니다.
             </div>
@@ -1223,7 +1211,7 @@ def show_email_report_dialog(selected_team: str):
                     else:
                         st.warning("비밀번호를 입력하세요.")
 
-    st.markdown(f"<div style='font-size: 12px; color: #cbd5e1; margin-top: 4px; margin-bottom: 12px;'>발신 계정: <b style='color: #38bdf8;'>{config.SMTP_SENDER_EMAIL}</b> (Gmail SMTP 연동 완료)</div>", unsafe_allow_html=True)
+    st.markdown(f"<div style='font-size: 12px; color: #334155; margin-top: 4px; margin-bottom: 12px;'>발신 계정: <b style='color: #0284c7;'>{config.SMTP_SENDER_EMAIL}</b> (Gmail SMTP 연동 완료)</div>", unsafe_allow_html=True)
     
     if st.button("🚀 보고서 즉시 발송", type="primary", use_container_width=True, key="btn_confirm_send_email"):
         with st.spinner("🤖 Gemini AI 심층 브리핑 생성 및 이메일 전송 중..."):
@@ -1245,9 +1233,9 @@ def show_email_report_dialog(selected_team: str):
             if success:
                 st.markdown(
                     f"""
-                    <div class="email-send-result-card" style="background: rgba(22, 163, 74, 0.3) !important; border: 1.5px solid #22c55e !important; border-radius: 8px !important; padding: 13px 18px !important; margin: 12px 0 !important; display: flex !important; align-items: flex-start !important; gap: 10px !important;">
+                    <div class="email-send-result-card" style="background: #dcfce7 !important; border: 1.5px solid #22c55e !important; border-radius: 8px !important; padding: 13px 18px !important; margin: 12px 0 !important; display: flex !important; align-items: flex-start !important; gap: 10px !important;">
                         <span style="font-size: 19px; line-height: 1.2;">✅</span>
-                        <div style="color: #ffffff !important; font-size: 13.5px !important; font-weight: 700 !important; line-height: 1.55 !important; word-break: break-all !important;">
+                        <div style="color: #14532d !important; font-size: 13.5px !important; font-weight: 700 !important; line-height: 1.55 !important; word-break: break-all !important;">
                             {send_msg.replace('✅ ', '')}
                         </div>
                     </div>
@@ -1257,9 +1245,9 @@ def show_email_report_dialog(selected_team: str):
             else:
                 st.markdown(
                     f"""
-                    <div class="email-send-result-card" style="background: rgba(220, 38, 38, 0.3) !important; border: 1.5px solid #ef4444 !important; border-radius: 8px !important; padding: 13px 18px !important; margin: 12px 0 !important; display: flex !important; align-items: flex-start !important; gap: 10px !important;">
+                    <div class="email-send-result-card" style="background: #fee2e2 !important; border: 1.5px solid #ef4444 !important; border-radius: 8px !important; padding: 13px 18px !important; margin: 12px 0 !important; display: flex !important; align-items: flex-start !important; gap: 10px !important;">
                         <span style="font-size: 19px; line-height: 1.2;">❌</span>
-                        <div style="color: #ffffff !important; font-size: 13.5px !important; font-weight: 700 !important; line-height: 1.55 !important; word-break: break-all !important;">
+                        <div style="color: #7f1d1d !important; font-size: 13.5px !important; font-weight: 700 !important; line-height: 1.55 !important; word-break: break-all !important;">
                             {send_msg.replace('❌ ', '')}
                         </div>
                     </div>
@@ -1270,13 +1258,13 @@ def show_email_report_dialog(selected_team: str):
     # ==========================================
     # 📋 최근 메일 발송 이력 (최근 5회)
     # ==========================================
-    st.markdown("<div style='margin-top: 18px; margin-bottom: 12px; border-top: 1px solid rgba(255, 255, 255, 0.12);'></div>", unsafe_allow_html=True)
+    st.markdown("<div style='margin-top: 18px; margin-bottom: 12px; border-top: 1px solid #e2e8f0;'></div>", unsafe_allow_html=True)
     
     col_hist_h, col_hist_f = st.columns([1.5, 2.5])
     with col_hist_h:
         st.markdown(
             """
-            <div style="font-size: 13.5px; font-weight: 800; color: #38bdf8; display: flex; align-items: center; gap: 6px; padding-top: 4px;">
+            <div style="font-size: 13.5px; font-weight: 800; color: #0f172a; display: flex; align-items: center; gap: 6px; padding-top: 4px;">
                 <span>📋</span><span>최근 메일 발송 이력</span>
             </div>
             """,
@@ -1312,7 +1300,7 @@ def show_email_report_dialog(selected_team: str):
         )
         st.markdown(
             f"""
-            <div style="background: rgba(15, 23, 42, 0.4); border: 1px dashed rgba(255, 255, 255, 0.15); border-radius: 6px; padding: 14px; text-align: center; color: #94a3b8; font-size: 12px; line-height: 1.5;">
+            <div style="background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 6px; padding: 14px; text-align: center; color: #475569; font-size: 12px; line-height: 1.5;">
                 {empty_msg}
             </div>
             """,
@@ -1334,7 +1322,7 @@ def show_email_report_dialog(selected_team: str):
                 ('<span style="background:#64748b; color:#ffffff; padding:2px 7px; border-radius:4px; font-size:10.5px; font-weight:800;">메일 발송</span>', "메일 발송")
             )
             status = item.get("status", "SUCCESS")
-            status_html = '<span style="color:#4ade80; font-weight:800; font-size:11.5px;">✅ 성공</span>' if status == "SUCCESS" else '<span style="color:#f87171; font-weight:800; font-size:11.5px;" title="' + str(item.get("error_message", "")) + '">❌ 실패</span>'
+            status_html = '<span style="color:#15803d; font-weight:800; font-size:11.5px;">✅ 성공</span>' if status == "SUCCESS" else '<span style="color:#dc2626; font-weight:800; font-size:11.5px;" title="' + str(item.get("error_message", "")) + '">❌ 실패</span>'
             dt_str = str(item.get("created_at", "")).replace("T", " ")
             short_dt = dt_str[5:16] if len(dt_str) >= 16 else dt_str
 
@@ -1348,43 +1336,43 @@ def show_email_report_dialog(selected_team: str):
                 clean = em_entry.strip()
                 if "[비용산정]" in clean or "(비용산정)" in clean:
                     pure_em = clean.replace("[비용산정]", "").replace("(비용산정)", "").strip()
-                    tag_html = '<span style="background: rgba(14, 165, 233, 0.22); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.45); padding: 1.5px 7px; border-radius: 4px; font-size: 10.5px; font-weight: 700;">💰 비용산정</span>'
+                    tag_html = '<span style="background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; padding: 1.5px 7px; border-radius: 4px; font-size: 10.5px; font-weight: 700;">💰 비용산정</span>'
                 elif "[일반실적]" in clean or "(일반실적)" in clean:
                     pure_em = clean.replace("[일반실적]", "").replace("(일반실적)", "").strip()
-                    tag_html = '<span style="background: rgba(148, 163, 184, 0.18); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.35); padding: 1.5px 7px; border-radius: 4px; font-size: 10.5px; font-weight: 700;">📋 일반실적</span>'
+                    tag_html = '<span style="background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; padding: 1.5px 7px; border-radius: 4px; font-size: 10.5px; font-weight: 700;">📋 일반실적</span>'
                 else:
                     pure_em = clean
                     if pure_em.lower() in auth_set:
-                        tag_html = '<span style="background: rgba(14, 165, 233, 0.22); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.45); padding: 1.5px 7px; border-radius: 4px; font-size: 10.5px; font-weight: 700;">💰 비용산정</span>'
+                        tag_html = '<span style="background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; padding: 1.5px 7px; border-radius: 4px; font-size: 10.5px; font-weight: 700;">💰 비용산정</span>'
                     else:
-                        tag_html = '<span style="background: rgba(148, 163, 184, 0.18); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.35); padding: 1.5px 7px; border-radius: 4px; font-size: 10.5px; font-weight: 700;">📋 일반실적</span>'
+                        tag_html = '<span style="background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; padding: 1.5px 7px; border-radius: 4px; font-size: 10.5px; font-weight: 700;">📋 일반실적</span>'
 
                 email_rows.append(
-                    f'<div style="color: #ffffff !important; font-size: 12px; font-weight: 600; padding: 2.5px 0; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; word-break: break-all;">'
-                    f'<span style="color: #38bdf8; font-size: 11px;">✉️</span>'
-                    f'<span style="color: #ffffff !important;">{pure_em}</span>'
+                    f'<div style="color: #0f172a !important; font-size: 12px; font-weight: 600; padding: 2.5px 0; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; word-break: break-all;">'
+                    f'<span style="color: #0284c7; font-size: 11px;">✉️</span>'
+                    f'<span style="color: #0f172a !important;">{pure_em}</span>'
                     f'{tag_html}'
                     f'</div>'
                 )
 
-            email_rows_html = "".join(email_rows) if email_rows else '<div style="color: #94a3b8; font-size: 11.5px;">-</div>'
+            email_rows_html = "".join(email_rows) if email_rows else '<div style="color: #64748b; font-size: 11.5px;">-</div>'
 
             card_html = f"""
-            <div style="background: rgba(15, 23, 42, 0.7); border: 1.2px solid rgba(255, 255, 255, 0.1); border-radius: 8px; padding: 11px 15px; margin-bottom: 9px; box-shadow: 0 2px 6px rgba(0,0,0,0.25);">
+            <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 11px 15px; margin-bottom: 9px; box-shadow: 0 1px 3px rgba(0,0,0,0.04);">
                 <!-- 상단 헤더: 구분 뱃지, 대상 기간, 일시, 성공/실패 -->
-                <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(255, 255, 255, 0.08); padding-bottom: 7px; margin-bottom: 7px; gap: 10px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e2e8f0; padding-bottom: 7px; margin-bottom: 7px; gap: 10px;">
                     <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                         {badge_html}
-                        <span style="color: #38bdf8; font-weight: 700; font-size: 12.5px;">{p_label}</span>
+                        <span style="color: #0369a1; font-weight: 700; font-size: 12.5px;">{p_label}</span>
                     </div>
                     <div style="display: flex; align-items: center; gap: 8px; white-space: nowrap; flex-shrink: 0;">
-                        <span style="color: #94a3b8; font-size: 11px;">{short_dt}</span>
+                        <span style="color: #475569; font-size: 11px;">{short_dt}</span>
                         {status_html}
                     </div>
                 </div>
                 <!-- 하단: 수신 메일 주소 목록 (메일 주소별 1줄씩 100% 전체 노출) -->
                 <div>
-                    <div style="color: #94a3b8; font-size: 11px; font-weight: 700; margin-bottom: 4px;">
+                    <div style="color: #475569; font-size: 11px; font-weight: 700; margin-bottom: 4px;">
                         📬 수신 이메일 ({len(rcpt_list)}건):
                     </div>
                     <div style="display: flex; flex-direction: column; gap: 3px; padding-left: 2px;">

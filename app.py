@@ -1,4 +1,4 @@
-# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 10:55 (Unify overwork 40h/52h governance to Mon-Sun 7-day across home/summary/email)
+# Streamlit Cloud Auto-Deploy Trigger: 2026-12-07 11:05 (Fix white text on light modal dialogs & alerts to high-contrast dark text)
 import os
 import sys
 from pathlib import Path
