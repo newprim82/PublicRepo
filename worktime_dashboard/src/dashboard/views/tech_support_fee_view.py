@@ -348,11 +348,12 @@ def render_tech_support_fee_view():
         </div>
         """, unsafe_allow_html=True)
 
+        uploader_nonce = int(st.session_state.get("tsf_uploader_nonce", 0))
         uploaded_files = st.file_uploader(
             "매월 기술지원료 엑셀 파일(.xlsx)을 업로드하세요 (여러 파일 동시 선택 가능 · 3번째 탭 '사이트' 자동 인식)",
             type=["xlsx"],
             accept_multiple_files=True,
-            key="tsf_excel_uploader",
+            key=f"tsf_excel_uploader_{uploader_nonce}",
         )
 
         if uploaded_files:
@@ -547,6 +548,9 @@ def render_tech_support_fee_view():
                         summary_msg = f"💾 **일부 항목이 로컬 DB에만 저장되었습니다** (총 {total_saved_rows:,}건). 아래 상세 내역을 확인해 주세요."
                     else:
                         summary_msg = "❌ **일괄 저장에 실패했습니다.** 아래 상세 내역을 확인해 주세요."
+
+                    if all_sb_ok or (any_local_ok and total_saved_rows > 0):
+                        st.session_state["tsf_uploader_nonce"] = uploader_nonce + 1
 
                     st.session_state["tsf_last_upload_report"] = {
                         "all_supabase_synced": all_sb_ok,
