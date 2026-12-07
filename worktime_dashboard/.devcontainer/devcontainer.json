@@ -5,7 +5,7 @@
   "customizations": {
     "codespaces": {
       "openFiles": [
-        "README.md",
+        "SYSTEM_GUIDE.md",
         "src/dashboard/app.py"
       ]
     },

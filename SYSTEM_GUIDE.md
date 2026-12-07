@@ -236,7 +236,7 @@ PublicRepo/
 ├── run_dashboard.bat               # 대시보드 단독 실행
 ├── run_collector.bat               # 카카오톡 수집기 단독 실행
 ├── collect_outlook_now.bat         # 아웃룩 1회 즉시 수집
-└── README.md                       # 통합 기술 및 운영 명세서
+└── SYSTEM_GUIDE.md                 # 통합 기술 및 운영 명세서
 ```
 
 ---

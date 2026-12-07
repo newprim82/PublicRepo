@@ -277,7 +277,7 @@ worktime_dashboard/
 │   ├── test_schedule_sync.py       # 09:00 정각 승격 및 중복 제거 검증
 │   └── test_task_tagger.py         # 🏷️ 기술 장비군 & 작업 유형 자동 태깅 검증 (7건)
 ├── requirements.txt                # Python 의존성 패키지 목록
-└── README.md                       # 시스템 기술 및 운영 명세서
+└── SYSTEM_GUIDE.md                 # 시스템 기술 및 운영 명세서
 ```
 
 ---
