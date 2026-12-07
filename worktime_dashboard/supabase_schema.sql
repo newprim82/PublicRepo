@@ -135,11 +135,12 @@ CREATE POLICY "Allow all access to worktime_outlook_schedules"
 ON public.worktime_outlook_schedules FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
 
--- 6. 기술지원료 사이트별 월간 정산 내역 테이블 (worktime_tech_support_fees)
+-- 6. 기술지원료 사이트·전담 월간 정산 내역 테이블 (worktime_tech_support_fees)
 CREATE TABLE IF NOT EXISTS public.worktime_tech_support_fees (
     id BIGSERIAL PRIMARY KEY,
     billing_ym VARCHAR(7) NOT NULL,                      -- 정산 귀속연월 (예: '2026-01')
-    row_seq INTEGER NOT NULL,                            -- 해당 월 엑셀 시트 내 상세행 순번 (1..N)
+    fee_category VARCHAR(20) NOT NULL DEFAULT '사이트',   -- 구분 ('사이트' | '전담')
+    row_seq INTEGER NOT NULL,                            -- 해당 월·구분 시트 내 상세행 순번 (1..N)
     site_name TEXT NOT NULL,                             -- 사이트명
     sales_dept VARCHAR(100) DEFAULT '',                  -- 사업본부 구분
     sales_rep VARCHAR(100) DEFAULT '',                   -- 영업 담당자
@@ -148,23 +149,41 @@ CREATE TABLE IF NOT EXISTS public.worktime_tech_support_fees (
     job_title VARCHAR(50) DEFAULT '',                    -- 직급
     grade VARCHAR(50) DEFAULT '',                        -- 등급
     unit_price BIGINT DEFAULT 0,                         -- 단가
-    support_type VARCHAR(150) DEFAULT '',                -- 지원유형
-    task_name TEXT DEFAULT '',                           -- 작업명
-    work_date DATE NOT NULL,                             -- 작업일 (YYYY-MM-DD)
+    support_type VARCHAR(150) DEFAULT '',                -- 지원유형 (사이트: 작업구분 / 전담: M/M, M/D 등)
+    task_name TEXT DEFAULT '',                           -- 작업명 / 지원내용
+    work_date DATE NOT NULL,                             -- 작업일 / 시작일 (YYYY-MM-DD)
+    end_date DATE,                                       -- 종료일 (전담 전용, YYYY-MM-DD)
     work_weekday VARCHAR(10) NOT NULL,                   -- 요일 ('월'~'일')
-    support_hours NUMERIC(10, 2) DEFAULT 0,              -- 원본 지원공수
+    support_hours NUMERIC(10, 2) DEFAULT 0,              -- 원본 지원공수 / 전담 지원량(a)
     task_count INTEGER DEFAULT 0,                        -- 원본 작업 건
+    support_unit VARCHAR(20) DEFAULT '',                 -- 전담 단위 ('일', '개월' 등)
     total_amount BIGINT DEFAULT 0,                       -- 원본 합계
+    rate_multiplier NUMERIC(10, 4),                      -- 전담 할증요율(c)
     adj_support_hours NUMERIC(10, 2) DEFAULT 0,          -- 금액조정 기술지원료 > 지원공수
     adj_task_count INTEGER DEFAULT 0,                    -- 금액조정 기술지원료 > 작업 건
-    adj_total_amount BIGINT DEFAULT 0,                   -- 금액조정 기술지원료 > 합계2
-    note TEXT DEFAULT '',                                -- 금액조정 기술지원료 > 비고
+    adj_total_amount BIGINT DEFAULT 0,                   -- 금액조정 기술지원료 > 합계2 / 전담 확정금액
+    note TEXT DEFAULT '',                                -- 비고
     created_at TIMESTAMPTZ DEFAULT NOW(),
-    UNIQUE (billing_ym, row_seq)
+    CONSTRAINT uq_wt_tsf_ym_cat_seq UNIQUE (billing_ym, fee_category, row_seq)
 );
+
+-- 기존 '사이트' 단독 테이블 보유 시 무손실 확장 마이그레이션
+ALTER TABLE public.worktime_tech_support_fees
+    ADD COLUMN IF NOT EXISTS fee_category VARCHAR(20) NOT NULL DEFAULT '사이트',
+    ADD COLUMN IF NOT EXISTS end_date DATE,
+    ADD COLUMN IF NOT EXISTS support_unit VARCHAR(20) DEFAULT '',
+    ADD COLUMN IF NOT EXISTS rate_multiplier NUMERIC(10, 4);
+
+ALTER TABLE public.worktime_tech_support_fees
+    DROP CONSTRAINT IF EXISTS worktime_tech_support_fees_billing_ym_row_seq_key;
+ALTER TABLE public.worktime_tech_support_fees
+    DROP CONSTRAINT IF EXISTS uq_wt_tsf_ym_cat_seq;
+ALTER TABLE public.worktime_tech_support_fees
+    ADD CONSTRAINT uq_wt_tsf_ym_cat_seq UNIQUE (billing_ym, fee_category, row_seq);
 
 -- 검색 및 월별/누적 분석 최적화 인덱스
 CREATE INDEX IF NOT EXISTS idx_wt_tsf_billing_ym ON public.worktime_tech_support_fees (billing_ym DESC);
+CREATE INDEX IF NOT EXISTS idx_wt_tsf_cat ON public.worktime_tech_support_fees (fee_category);
 CREATE INDEX IF NOT EXISTS idx_wt_tsf_work_date ON public.worktime_tech_support_fees (work_date DESC);
 CREATE INDEX IF NOT EXISTS idx_wt_tsf_site_name ON public.worktime_tech_support_fees (site_name);
 CREATE INDEX IF NOT EXISTS idx_wt_tsf_author ON public.worktime_tech_support_fees (author_dept, author_name);

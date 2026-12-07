@@ -14,10 +14,11 @@ from ..common.time_utils import get_current_kst_time
 
 KOREAN_WEEKDAYS = ("월", "화", "수", "목", "금", "토", "일")
 
-TECH_SUPPORT_FEE_DDL = """-- 기술지원료 사이트별 월간 정산 내역 테이블 (worktime_tech_support_fees)
+TECH_SUPPORT_FEE_DDL = """-- 기술지원료 사이트·전담 월간 정산 내역 테이블 (worktime_tech_support_fees)
 CREATE TABLE IF NOT EXISTS public.worktime_tech_support_fees (
     id BIGSERIAL PRIMARY KEY,
     billing_ym VARCHAR(7) NOT NULL,
+    fee_category VARCHAR(20) NOT NULL DEFAULT '사이트',
     row_seq INTEGER NOT NULL,
     site_name TEXT NOT NULL,
     sales_dept VARCHAR(100) DEFAULT '',
@@ -30,19 +31,36 @@ CREATE TABLE IF NOT EXISTS public.worktime_tech_support_fees (
     support_type VARCHAR(150) DEFAULT '',
     task_name TEXT DEFAULT '',
     work_date DATE NOT NULL,
+    end_date DATE,
     work_weekday VARCHAR(10) NOT NULL,
     support_hours NUMERIC(10, 2) DEFAULT 0,
     task_count INTEGER DEFAULT 0,
+    support_unit VARCHAR(20) DEFAULT '',
     total_amount BIGINT DEFAULT 0,
+    rate_multiplier NUMERIC(10, 4),
     adj_support_hours NUMERIC(10, 2) DEFAULT 0,
     adj_task_count INTEGER DEFAULT 0,
     adj_total_amount BIGINT DEFAULT 0,
     note TEXT DEFAULT '',
     created_at TIMESTAMPTZ DEFAULT NOW(),
-    UNIQUE (billing_ym, row_seq)
+    CONSTRAINT uq_wt_tsf_ym_cat_seq UNIQUE (billing_ym, fee_category, row_seq)
 );
 
+ALTER TABLE public.worktime_tech_support_fees
+    ADD COLUMN IF NOT EXISTS fee_category VARCHAR(20) NOT NULL DEFAULT '사이트',
+    ADD COLUMN IF NOT EXISTS end_date DATE,
+    ADD COLUMN IF NOT EXISTS support_unit VARCHAR(20) DEFAULT '',
+    ADD COLUMN IF NOT EXISTS rate_multiplier NUMERIC(10, 4);
+
+ALTER TABLE public.worktime_tech_support_fees
+    DROP CONSTRAINT IF EXISTS worktime_tech_support_fees_billing_ym_row_seq_key;
+ALTER TABLE public.worktime_tech_support_fees
+    DROP CONSTRAINT IF EXISTS uq_wt_tsf_ym_cat_seq;
+ALTER TABLE public.worktime_tech_support_fees
+    ADD CONSTRAINT uq_wt_tsf_ym_cat_seq UNIQUE (billing_ym, fee_category, row_seq);
+
 CREATE INDEX IF NOT EXISTS idx_wt_tsf_billing_ym ON public.worktime_tech_support_fees (billing_ym DESC);
+CREATE INDEX IF NOT EXISTS idx_wt_tsf_cat ON public.worktime_tech_support_fees (fee_category);
 CREATE INDEX IF NOT EXISTS idx_wt_tsf_work_date ON public.worktime_tech_support_fees (work_date DESC);
 CREATE INDEX IF NOT EXISTS idx_wt_tsf_site_name ON public.worktime_tech_support_fees (site_name);
 CREATE INDEX IF NOT EXISTS idx_wt_tsf_author ON public.worktime_tech_support_fees (author_dept, author_name);
@@ -230,9 +248,270 @@ def _locate_header_and_columns(ws) -> Tuple[int, Dict[str, int]]:
     return header_row_idx, col_map
 
 
-def parse_site_sheet_excel(file_bytes: bytes, filename: str = "") -> Dict[str, Any]:
+def _locate_jeondam_header_and_columns(ws) -> Optional[Tuple[int, Dict[str, int]]]:
+    """'전담' 시트 상단 2행 헤더를 탐지해 컬럼 인덱스 매핑 반환"""
+    rows_cache = list(ws.iter_rows(min_row=1, max_row=15, max_col=30, values_only=True))
+    sub_row_idx = -1
+    for idx_0, row in enumerate(rows_cache):
+        norms = [_norm_header(c) for c in row]
+        if "지원내용" in norms and "시작일" in norms:
+            sub_row_idx = idx_0 + 1
+            break
+
+    if sub_row_idx < 1:
+        return None
+
+    sub_row = rows_cache[sub_row_idx - 1]
+    top_row = rows_cache[sub_row_idx - 2] if sub_row_idx >= 2 else []
+
+    col_map: Dict[str, int] = {}
+    name_cols: List[int] = []
+
+    max_len = max(len(sub_row), len(top_row))
+    for col_i in range(max_len):
+        top_norm = _norm_header(top_row[col_i]) if col_i < len(top_row) else ""
+        sub_norm = _norm_header(sub_row[col_i]) if col_i < len(sub_row) else ""
+
+        if top_norm == "사이트" or sub_norm == "사이트":
+            col_map.setdefault("site_name", col_i)
+        if sub_norm == "사업본부":
+            col_map.setdefault("sales_hq", col_i)
+        elif sub_norm == "사업본부팀":
+            col_map.setdefault("sales_dept", col_i)
+        elif sub_norm == "이름":
+            name_cols.append(col_i)
+        elif sub_norm == "팀":
+            col_map.setdefault("author_dept", col_i)
+        elif sub_norm == "직급":
+            col_map.setdefault("job_title", col_i)
+        elif sub_norm == "등급":
+            col_map.setdefault("grade", col_i)
+        elif sub_norm == "지원내용":
+            col_map.setdefault("task_name", col_i)
+        elif sub_norm == "시작일":
+            col_map.setdefault("work_date", col_i)
+        elif sub_norm == "종료일":
+            col_map.setdefault("end_date", col_i)
+        elif sub_norm == "단위":
+            col_map.setdefault("support_unit", col_i)
+        elif sub_norm == "지원(a)":
+            col_map.setdefault("support_hours", col_i)
+        elif sub_norm.startswith("M/M") or sub_norm.startswith("M/D"):
+            col_map.setdefault("support_type", col_i)
+        elif sub_norm.startswith("단가"):
+            col_map.setdefault("unit_price", col_i)
+
+        if "할증요율" in top_norm or "할증요율" in sub_norm:
+            col_map.setdefault("rate_multiplier", col_i)
+        elif "기술지원료" in top_norm or "기술지원료" in sub_norm:
+            col_map.setdefault("adj_total_amount", col_i)
+        elif top_norm == "지원날짜" or sub_norm == "지원날짜":
+            col_map.setdefault("date_note", col_i)
+        elif top_norm == "비고" or sub_norm == "비고":
+            col_map.setdefault("note", col_i)
+
+    if len(name_cols) >= 2:
+        col_map["sales_rep"] = name_cols[0]
+        col_map["author_name"] = name_cols[1]
+    elif len(name_cols) == 1:
+        col_map["author_name"] = name_cols[0]
+
+    if not all(k in col_map for k in ("site_name", "task_name", "adj_total_amount")):
+        return None
+
+    return sub_row_idx, col_map
+
+
+def _parse_site_worksheet(ws) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]], int]:
+    """3번째 탭('사이트') 워크시트 파싱"""
+    header_row_idx, col_map = _locate_header_and_columns(ws)
+    max_needed_col = max(col_map.values()) + 1
+
+    records: List[Dict[str, Any]] = []
+    excel_totals: Optional[Dict[str, Any]] = None
+    skipped_summary_rows = 0
+
+    def _cell(row_tuple: Tuple[Any, ...], key: str) -> Any:
+        idx = col_map.get(key)
+        if idx is None or idx >= len(row_tuple):
+            return None
+        return row_tuple[idx]
+
+    for row in ws.iter_rows(
+        min_row=header_row_idx + 1,
+        max_col=max_needed_col,
+        values_only=True
+    ):
+        no_val = _norm_header(_cell(row, "no"))
+        site_val = _safe_str(_cell(row, "site_name"))
+
+        if no_val in ("총합계", "합계") or _norm_header(site_val) in ("총합계", "총계"):
+            excel_totals = {
+                "adj_support_hours": round(_safe_float(_cell(row, "adj_support_hours")), 2),
+                "adj_task_count": _safe_int(_cell(row, "adj_task_count")),
+                "adj_total_amount": _safe_int(_cell(row, "adj_total_amount")),
+            }
+            continue
+
+        if not site_val:
+            continue
+
+        if site_val.endswith("요약") or _norm_header(site_val).endswith("요약"):
+            skipped_summary_rows += 1
+            continue
+
+        work_date_str, weekday_str = parse_work_date_and_weekday(_cell(row, "work_date"))
+        if not work_date_str:
+            continue
+
+        records.append({
+            "fee_category": "사이트",
+            "row_seq": len(records) + 1,
+            "site_name": site_val,
+            "sales_dept": _safe_str(_cell(row, "sales_dept")),
+            "sales_rep": _safe_str(_cell(row, "sales_rep")),
+            "author_dept": _safe_str(_cell(row, "author_dept")),
+            "author_name": _safe_str(_cell(row, "author_name")),
+            "job_title": _safe_str(_cell(row, "job_title")),
+            "grade": _safe_str(_cell(row, "grade")),
+            "unit_price": _safe_int(_cell(row, "unit_price")),
+            "support_type": _safe_str(_cell(row, "support_type")),
+            "task_name": _safe_str(_cell(row, "task_name")),
+            "work_date": work_date_str,
+            "end_date": "",
+            "work_weekday": weekday_str,
+            "support_hours": round(_safe_float(_cell(row, "support_hours")), 2),
+            "task_count": _safe_int(_cell(row, "task_count")),
+            "support_unit": "",
+            "total_amount": _safe_int(_cell(row, "total_amount")),
+            "rate_multiplier": None,
+            "adj_support_hours": round(_safe_float(_cell(row, "adj_support_hours")), 2),
+            "adj_task_count": _safe_int(_cell(row, "adj_task_count")),
+            "adj_total_amount": _safe_int(_cell(row, "adj_total_amount")),
+            "note": _safe_str(_cell(row, "note")),
+        })
+
+    return records, excel_totals, skipped_summary_rows
+
+
+def _parse_jeondam_worksheet(ws, fallback_ym: str = "") -> Tuple[List[Dict[str, Any]], Optional[int], int]:
+    """4번째 탭('전담') 워크시트 파싱"""
+    located = _locate_jeondam_header_and_columns(ws)
+    if located is None:
+        return [], None, 0
+
+    header_row_idx, col_map = located
+    max_needed_col = max(col_map.values()) + 1
+
+    records: List[Dict[str, Any]] = []
+    jeondam_excel_total: Optional[int] = None
+    skipped_summary_rows = 0
+
+    def _cell(row_tuple: Tuple[Any, ...], key: str) -> Any:
+        idx = col_map.get(key)
+        if idx is None or idx >= len(row_tuple):
+            return None
+        return row_tuple[idx]
+
+    for row in ws.iter_rows(
+        min_row=header_row_idx + 1,
+        max_col=max_needed_col,
+        values_only=True
+    ):
+        raw_site = _cell(row, "site_name")
+        if isinstance(raw_site, bool):
+            continue
+        site_val = _safe_str(raw_site)
+        if not site_val:
+            continue
+
+        norm_site = _norm_header(site_val)
+        if norm_site in ("합계", "총합계", "총계"):
+            jeondam_excel_total = _safe_int(_cell(row, "adj_total_amount"))
+            continue
+
+        if site_val.endswith("요약") or norm_site.endswith("요약"):
+            skipped_summary_rows += 1
+            continue
+
+        adj_amount = _safe_int(_cell(row, "adj_total_amount"))
+        task_val = _safe_str(_cell(row, "task_name"))
+        if not task_val and adj_amount == 0:
+            continue
+
+        work_date_str, weekday_str = parse_work_date_and_weekday(_cell(row, "work_date"))
+        if not work_date_str and fallback_ym:
+            work_date_str, weekday_str = parse_work_date_and_weekday(f"{fallback_ym}-01")
+        end_date_str, _ = parse_work_date_and_weekday(_cell(row, "end_date"))
+
+        sales_rep = _safe_str(_cell(row, "sales_rep"))
+        author_name = _safe_str(_cell(row, "author_name"))
+        if not author_name and sales_rep == "공통":
+            author_name = "공통"
+
+        sales_dept = _safe_str(_cell(row, "sales_dept")) or _safe_str(_cell(row, "sales_hq"))
+        raw_support_type = _safe_str(_cell(row, "support_type"))
+        if raw_support_type and "전담" not in raw_support_type:
+            support_type = f"전담지원({raw_support_type})"
+        else:
+            support_type = raw_support_type or "전담지원"
+
+        support_qty = round(_safe_float(_cell(row, "support_hours")), 2)
+        unit_price = _safe_int(_cell(row, "unit_price"))
+        raw_mult = _cell(row, "rate_multiplier")
+        rate_mult = round(_safe_float(raw_mult), 4) if raw_mult not in (None, "") else None
+
+        orig_amount = int(round(support_qty * unit_price)) if (support_qty > 0 and unit_price > 0) else adj_amount
+
+        date_note_raw = _cell(row, "date_note")
+        if isinstance(date_note_raw, datetime):
+            date_note = date_note_raw.strftime("%Y-%m-%d")
+        else:
+            date_note = _safe_str(date_note_raw)
+        plain_note = _safe_str(_cell(row, "note"))
+        note_parts = []
+        if date_note:
+            note_parts.append(f"지원날짜: {date_note}")
+        if plain_note:
+            note_parts.append(plain_note)
+
+        records.append({
+            "fee_category": "전담",
+            "row_seq": len(records) + 1,
+            "site_name": site_val,
+            "sales_dept": sales_dept,
+            "sales_rep": sales_rep,
+            "author_dept": _safe_str(_cell(row, "author_dept")),
+            "author_name": author_name,
+            "job_title": _safe_str(_cell(row, "job_title")),
+            "grade": _safe_str(_cell(row, "grade")),
+            "unit_price": unit_price,
+            "support_type": support_type,
+            "task_name": task_val,
+            "work_date": work_date_str,
+            "end_date": end_date_str,
+            "work_weekday": weekday_str,
+            "support_hours": support_qty,
+            "task_count": 1,
+            "support_unit": _safe_str(_cell(row, "support_unit")),
+            "total_amount": orig_amount,
+            "rate_multiplier": rate_mult,
+            "adj_support_hours": support_qty,
+            "adj_task_count": 1,
+            "adj_total_amount": adj_amount,
+            "note": " | ".join(note_parts),
+        })
+
+    return records, jeondam_excel_total, skipped_summary_rows
+
+
+def parse_tech_support_excel(
+    file_bytes: bytes,
+    filename: str = "",
+    include_jeondam: bool = True,
+) -> Dict[str, Any]:
     """
-    월별 기술지원료 엑셀 파일의 3번째 탭('사이트')을 파싱하고 원본 총합계와 자동 검산.
+    월별 기술지원료 엑셀의 3번째 탭('사이트') + 4번째 탭('전담')을 통합 파싱하고 각각 원본 합계와 검산.
     """
     if not file_bytes:
         raise ValueError("업로드된 파일 내용이 비어 있습니다.")
@@ -241,121 +520,98 @@ def parse_site_sheet_excel(file_bytes: bytes, filename: str = "") -> Dict[str, A
     try:
         sheet_names = list(wb.sheetnames)
         if "사이트" in sheet_names:
-            target_sheet = "사이트"
+            site_sheet = "사이트"
         elif len(sheet_names) >= 3:
-            target_sheet = sheet_names[2]
+            site_sheet = sheet_names[2]
         else:
             raise ValueError(f"엑셀 워크북에 3번째 탭('사이트')이 존재하지 않습니다. (현재 시트: {sheet_names})")
 
-        ws = wb[target_sheet]
-        header_row_idx, col_map = _locate_header_and_columns(ws)
-        max_needed_col = max(col_map.values()) + 1
+        site_records, site_excel_totals, site_skipped = _parse_site_worksheet(wb[site_sheet])
+        if not site_records:
+            raise ValueError(f"시트 '{site_sheet}'에서 저장 가능한 상세 작업 행을 찾지 못했습니다.")
 
-        records: List[Dict[str, Any]] = []
-        excel_totals: Optional[Dict[str, Any]] = None
-        skipped_summary_rows = 0
+        suggested_ym = infer_billing_ym(filename, site_records)
 
-        def _cell(row_tuple: Tuple[Any, ...], key: str) -> Any:
-            idx = col_map.get(key)
-            if idx is None or idx >= len(row_tuple):
-                return None
-            return row_tuple[idx]
+        jeondam_sheet = ""
+        jeondam_records: List[Dict[str, Any]] = []
+        jeondam_excel_total: Optional[int] = None
+        jeondam_skipped = 0
 
-        for row in ws.iter_rows(
-            min_row=header_row_idx + 1,
-            max_col=max_needed_col,
-            values_only=True
-        ):
-            no_val = _norm_header(_cell(row, "no"))
-            site_val = _safe_str(_cell(row, "site_name"))
+        if include_jeondam:
+            if "전담" in sheet_names:
+                jeondam_sheet = "전담"
+            elif len(sheet_names) >= 4:
+                jeondam_sheet = sheet_names[3]
 
-            # 맨 아래 총합계 행 감지
-            if no_val in ("총합계", "합계") or _norm_header(site_val) in ("총합계", "총계"):
-                excel_totals = {
-                    "adj_support_hours": round(_safe_float(_cell(row, "adj_support_hours")), 2),
-                    "adj_task_count": _safe_int(_cell(row, "adj_task_count")),
-                    "adj_total_amount": _safe_int(_cell(row, "adj_total_amount")),
-                }
-                continue
-
-            if not site_val:
-                continue
-
-            # 사이트별 중간 소계 행 ('... 요약') 필터링
-            if site_val.endswith("요약") or _norm_header(site_val).endswith("요약"):
-                skipped_summary_rows += 1
-                continue
-
-            work_date_str, weekday_str = parse_work_date_and_weekday(_cell(row, "work_date"))
-            if not work_date_str:
-                continue
-
-            records.append({
-                "row_seq": len(records) + 1,
-                "site_name": site_val,
-                "sales_dept": _safe_str(_cell(row, "sales_dept")),
-                "sales_rep": _safe_str(_cell(row, "sales_rep")),
-                "author_dept": _safe_str(_cell(row, "author_dept")),
-                "author_name": _safe_str(_cell(row, "author_name")),
-                "job_title": _safe_str(_cell(row, "job_title")),
-                "grade": _safe_str(_cell(row, "grade")),
-                "unit_price": _safe_int(_cell(row, "unit_price")),
-                "support_type": _safe_str(_cell(row, "support_type")),
-                "task_name": _safe_str(_cell(row, "task_name")),
-                "work_date": work_date_str,
-                "work_weekday": weekday_str,
-                "support_hours": round(_safe_float(_cell(row, "support_hours")), 2),
-                "task_count": _safe_int(_cell(row, "task_count")),
-                "total_amount": _safe_int(_cell(row, "total_amount")),
-                "adj_support_hours": round(_safe_float(_cell(row, "adj_support_hours")), 2),
-                "adj_task_count": _safe_int(_cell(row, "adj_task_count")),
-                "adj_total_amount": _safe_int(_cell(row, "adj_total_amount")),
-                "note": _safe_str(_cell(row, "note")),
-            })
+            if jeondam_sheet:
+                jeondam_records, jeondam_excel_total, jeondam_skipped = _parse_jeondam_worksheet(
+                    wb[jeondam_sheet], fallback_ym=suggested_ym
+                )
     finally:
         wb.close()
 
-    if not records:
-        raise ValueError(f"시트 '{target_sheet}'에서 저장 가능한 상세 작업 행을 찾지 못했습니다.")
-
-    suggested_ym = infer_billing_ym(filename, records)
-    for rec in records:
+    all_records = site_records + jeondam_records
+    for rec in all_records:
         rec["billing_ym"] = suggested_ym
 
-    parsed_adj_hours = round(sum(r["adj_support_hours"] for r in records), 2)
-    parsed_adj_count = sum(r["adj_task_count"] for r in records)
-    parsed_adj_amount = sum(r["adj_total_amount"] for r in records)
-    parsed_orig_amount = sum(r["total_amount"] for r in records)
+    parsed_adj_hours = round(sum(r["adj_support_hours"] for r in site_records), 2)
+    parsed_adj_count = sum(r["adj_task_count"] for r in site_records)
+    parsed_adj_amount = sum(r["adj_total_amount"] for r in site_records)
+    parsed_orig_amount = sum(r["total_amount"] for r in site_records)
 
     is_matched = None
-    if excel_totals is not None:
+    if site_excel_totals is not None:
         is_matched = (
-            abs(parsed_adj_hours - excel_totals["adj_support_hours"]) < 0.01
-            and parsed_adj_count == excel_totals["adj_task_count"]
-            and parsed_adj_amount == excel_totals["adj_total_amount"]
+            abs(parsed_adj_hours - site_excel_totals["adj_support_hours"]) < 0.01
+            and parsed_adj_count == site_excel_totals["adj_task_count"]
+            and parsed_adj_amount == site_excel_totals["adj_total_amount"]
         )
 
+    jeondam_amount = sum(r["adj_total_amount"] for r in jeondam_records)
+    jeondam_matched = None
+    if jeondam_excel_total is not None:
+        jeondam_matched = (jeondam_amount == jeondam_excel_total)
+
     return {
-        "sheet_name": target_sheet,
+        "sheet_name": site_sheet,
+        "jeondam_sheet_name": jeondam_sheet if jeondam_records else "",
         "suggested_billing_ym": suggested_ym,
-        "records": records,
-        "skipped_summary_rows": skipped_summary_rows,
-        "excel_totals": excel_totals,
+        "records": all_records,
+        "site_records": site_records,
+        "jeondam_records": jeondam_records,
+        "skipped_summary_rows": site_skipped + jeondam_skipped,
+        "excel_totals": site_excel_totals,
+        "jeondam_excel_total": jeondam_excel_total,
         "reconciliation": {
-            "detail_rows": len(records),
+            "detail_rows": len(all_records),
+            "site_rows": len(site_records),
+            "jeondam_rows": len(jeondam_records),
             "parsed_adj_hours": parsed_adj_hours,
             "parsed_adj_count": parsed_adj_count,
             "parsed_adj_amount": parsed_adj_amount,
             "parsed_orig_amount": parsed_orig_amount,
+            "jeondam_amount": jeondam_amount,
+            "combined_amount": parsed_adj_amount + jeondam_amount,
             "is_matched": is_matched,
+            "jeondam_matched": jeondam_matched,
         },
     }
 
 
-def build_display_dataframe(df: pd.DataFrame, include_billing_ym: bool = False) -> pd.DataFrame:
+def parse_site_sheet_excel(file_bytes: bytes, filename: str = "") -> Dict[str, Any]:
+    """기존 호환용: 월별 기술지원료 엑셀의 3번째 탭('사이트') 단독 파싱"""
+    return parse_tech_support_excel(file_bytes, filename=filename, include_jeondam=False)
+
+
+def build_display_dataframe(
+    df: pd.DataFrame,
+    include_billing_ym: bool = False,
+    include_category: bool = False,
+) -> pd.DataFrame:
     """DB DataFrame을 화면 표시 순서(캡처 18개 + 작업일 뒤 요일)로 정제"""
     if df is None or df.empty:
-        cols = (["귀속연월"] if include_billing_ym else []) + [label for _, label in DISPLAY_COLUMN_SPECS]
+        prefix = (["귀속연월"] if include_billing_ym else []) + (["구분"] if include_category else [])
+        cols = prefix + [label for _, label in DISPLAY_COLUMN_SPECS]
         return pd.DataFrame(columns=cols)
 
     work = df.copy()
@@ -367,6 +623,8 @@ def build_display_dataframe(df: pd.DataFrame, include_billing_ym: bool = False) 
     selected_cols: List[Tuple[str, str]] = []
     if include_billing_ym and "billing_ym" in work.columns:
         selected_cols.append(("billing_ym", "귀속연월"))
+    if include_category and "fee_category" in work.columns:
+        selected_cols.append(("fee_category", "구분"))
     selected_cols.extend(DISPLAY_COLUMN_SPECS)
 
     out = pd.DataFrame(index=work.index)
@@ -388,7 +646,7 @@ def build_display_dataframe(df: pd.DataFrame, include_billing_ym: bool = False) 
 
 def export_tech_support_excel(df: pd.DataFrame, title_label: str = "기술지원료_사이트내역") -> bytes:
     """기술지원료 조회 결과를 원본 2단 헤더 양식(+요일 컬럼)으로 엑셀 내보내기"""
-    disp_df = build_display_dataframe(df, include_billing_ym=True)
+    disp_df = build_display_dataframe(df, include_billing_ym=True, include_category=True)
 
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -447,7 +705,7 @@ def export_tech_support_excel(df: pd.DataFrame, title_label: str = "기술지원
             elif h_name in flt_cols:
                 cell.number_format = "#,##0.##"
                 cell.alignment = Alignment(horizontal="right", vertical="center")
-            elif h_name in ("귀속연월", "직급", "등급", "작업일", "요일"):
+            elif h_name in ("귀속연월", "구분", "직급", "등급", "작업일", "요일"):
                 cell.alignment = Alignment(horizontal="center", vertical="center")
             else:
                 cell.alignment = Alignment(horizontal="left", vertical="center")
@@ -469,7 +727,7 @@ def export_tech_support_excel(df: pd.DataFrame, title_label: str = "기술지원
 
     # 열 너비 자동 맞춤
     col_widths = {
-        "귀속연월": 11, "사이트명": 22, "사업본부 구분": 15, "영업 담당자": 11,
+        "귀속연월": 11, "구분": 8, "사이트명": 22, "사업본부 구분": 15, "영업 담당자": 11,
         "작성 부서명": 14, "작성자명": 11, "직급": 8, "등급": 8, "단가": 11,
         "지원유형": 22, "작업명": 42, "작업일": 13, "요일": 6,
         "지원공수": 10, "작업 건": 9, "합계": 13,
