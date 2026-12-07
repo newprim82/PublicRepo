@@ -130,12 +130,13 @@
 
 <!-- AUTO-WEEKLY-START -->
 ### `2026-W50 (2026-12-07 ~ 12-13)`
-- **작업 요약**: 커밋 8건 (2026-12-07)
+- **작업 요약**: 커밋 9건 (2026-12-07)
 - **버전 업**: `DEPLOY_BUILD_ID=20261207_1530_PERF_OPTIMIZATION` (`ceb7692`), `DEPLOY_BUILD_ID=20261207_1552_WEEKLY_EMAIL_VAULT_AUTO_UNLOCK` (`b125da2`), `DEPLOY_BUILD_ID=20261207_1605_AUTH_COOKIE_V2_BRIDGE` (`7f472e7`)
 - **신규 기능**:
   - `2b289c1` feat(docs): add WEEKLY_HISTORY.md weekly archive and GitHub Actions auto-updater (12-07 12:42)
   - `b125da2` feat(security): auto-unlock cost vault before report sync with immediate relock and thread-safe isolation (12-07 15:52)
   - `47bc769` feat(analytics,email): align Option A dual-calendar rules (mon-sun 7d vs calendar month) (12-07 16:23)
+  - `5e81726` feat: add cost estimation tech support fee Excel DB loader and view (12-07 16:39)
 - **버그 수정**:
   - `7f472e7` fix(auth): persist browser session across F5 refresh via st.html cookie sync and v2 bridge (12-07 16:06)
 - **성능·구조 개선**:
